@@ -1,0 +1,7 @@
+include_dir=/Users/bitan/.qnx800/target/qnx/usr/include
+sys_include_dir=/Users/bitan/.qnx800/target/qnx/usr/include/x86_64
+crt_dir=/Users/bitan/.qnx800/target/qnx/x86_64/lib
+cc_dir=
+msvc_lib_dir=
+kernel32_lib_dir=
+darwin_sdk_dir=

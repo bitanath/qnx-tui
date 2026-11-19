@@ -1,0 +1,13 @@
+<!-- The answer shell: a title bar over a content pane. `--csv`/`--doc`/`--prompt` all use
+     it; `content` receives an aligned table, a markdown document, or plain text. -->
+<!-- Regenerate with scripts/build.sh -->
+<column grow="1" fill="#0a0a0a" padding="1" gap="1">
+  <row gap="2" align="center">
+    <text fg="#fab283" grow="1">{title}</text>
+    <text fg="#808080">{subtitle}</text>
+  </row>
+
+  <box grow="1" border="#808080" border-sides="15" border-style="rounded" padding="1">
+    <column id="content" grow="1" gap="1"></column>
+  </box>
+</column>

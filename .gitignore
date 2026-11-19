@@ -1,0 +1,25 @@
+# models
+*.gguf
+
+# QNX installers
+qnx-setup-*
+
+# everything scripts/build.sh generates (it cleans these first)
+/interface/build/
+/libraries/zig-lib/
+/libraries/opentui/packages/native/zig-deps/uucode-opentui/src/z_tables.zig
+
+# regenerable QNX ABI output (libraries/qnx/translate.sh)
+/libraries/qnx/qnx_abi.zig
+/libraries/qnx/defines.args
+/libraries/qnx/qcc_defines.txt
+
+# legacy zig build dirs
+.zig-cache/
+zig-out/
+
+# docker-mac helper clone
+/.qnx_workspace/
+
+# macOS
+.DS_Store

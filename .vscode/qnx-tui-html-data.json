@@ -1,0 +1,94 @@
+{
+  "version": 1.1,
+  "tags": [
+    {
+      "name": "box",
+      "description": "Flex container. Sizes, spacing and paint come from the attributes below."
+    },
+    {
+      "name": "column",
+      "description": "Flex container with flex-direction: column."
+    },
+    {
+      "name": "row",
+      "description": "Flex container with flex-direction: row."
+    },
+    {
+      "name": "text",
+      "description": "Text runs. Content may contain {placeholder} holes.",
+      "attributes": [
+        {
+          "name": "fg",
+          "description": "Foreground colour: #rrggbb or #rrggbbaa"
+        }
+      ]
+    },
+    {
+      "name": "spacer",
+      "description": "Flexible empty space (grows by default). Write <spacer></spacer>."
+    }
+  ],
+  "globalAttributes": [
+    { "name": "grow", "description": "Flex grow factor, e.g. grow=\"1\"" },
+    { "name": "shrink", "description": "Flex shrink factor, e.g. shrink=\"0.5\"" },
+    { "name": "width", "description": "20, 50% or auto" },
+    { "name": "height", "description": "20, 50% or auto" },
+    { "name": "gap", "description": "Space between children" },
+    { "name": "padding", "description": "Inner spacing on all sides" },
+    { "name": "padding-x", "description": "Inner spacing, horizontal" },
+    { "name": "padding-y", "description": "Inner spacing, vertical" },
+    { "name": "margin", "description": "Outer spacing on all sides" },
+    { "name": "margin-x", "description": "Outer spacing, horizontal" },
+    { "name": "margin-y", "description": "Outer spacing, vertical" },
+    { "name": "fill", "description": "Background colour: #rrggbb or #rrggbbaa" },
+    { "name": "border", "description": "Border colour: #rrggbb or #rrggbbaa" },
+    { "name": "border-sides", "description": "Which sides get the border (bitmask, 15 = all)" },
+    { "name": "border-style", "description": "Border style", "valueSet": "qnx-tui.borderStyle" },
+    { "name": "dir", "description": "Flex direction (column/row set this for you)", "valueSet": "qnx-tui.dir" },
+    { "name": "justify", "description": "Main-axis alignment (start/end are accepted aliases)", "valueSet": "qnx-tui.justify" },
+    { "name": "align", "description": "Cross-axis alignment (start/end are accepted aliases)", "valueSet": "qnx-tui.align" },
+    { "name": "id", "description": "Publishes a node handle on the generated Views struct" }
+  ],
+  "valueSets": [
+    {
+      "name": "qnx-tui.dir",
+      "values": [
+        { "name": "column" },
+        { "name": "column_reverse" },
+        { "name": "row" },
+        { "name": "row_reverse" }
+      ]
+    },
+    {
+      "name": "qnx-tui.justify",
+      "values": [
+        { "name": "flex_start" },
+        { "name": "center" },
+        { "name": "flex_end" },
+        { "name": "space_between" },
+        { "name": "space_around" },
+        { "name": "space_evenly" }
+      ]
+    },
+    {
+      "name": "qnx-tui.align",
+      "values": [
+        { "name": "auto" },
+        { "name": "flex_start" },
+        { "name": "center" },
+        { "name": "flex_end" },
+        { "name": "stretch" },
+        { "name": "baseline" }
+      ]
+    },
+    {
+      "name": "qnx-tui.borderStyle",
+      "values": [
+        { "name": "single" },
+        { "name": "double" },
+        { "name": "rounded" },
+        { "name": "heavy" }
+      ]
+    }
+  ]
+}

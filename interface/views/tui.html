@@ -1,0 +1,42 @@
+<!-- The interaction harness: `--tui` exists to exercise shortcuts and clicks on QNX.
+     Everything is hardcoded; the ids are what the session mutates. -->
+<!-- Regenerate with scripts/build.sh -->
+<column grow="1" fill="#0a0a0a">
+  <row gap="2" align="center" padding="1" fill="#151515">
+    <text fg="#fab283" grow="1">qnx-tui</text>
+    <text fg="#808080">{status}</text>
+  </row>
+
+  <row grow="1" gap="1" padding="1">
+    <column width="24" gap="0" padding="1" border="#808080" border-sides="15" border-style="rounded">
+      <text fg="#fab283">sections</text>
+      <text fg="#808080"> </text>
+      <text id="sec_today" fg="#eeeeee">· Today</text>
+      <text id="sec_activity" fg="#808080">· Activity</text>
+      <text id="sec_search" fg="#808080">· Search</text>
+      <text id="sec_facts" fg="#808080">· Facts</text>
+      <text id="sec_insights" fg="#808080">· Insights</text>
+      <text id="sec_settings" fg="#808080">· Settings</text>
+    </column>
+
+    <column grow="1" gap="0" padding="1" border="#808080" border-sides="15" border-style="rounded">
+      <text id="pane_title" fg="#fab283">{pane_title}</text>
+      <text fg="#808080"> </text>
+      <text id="body" fg="#eeeeee">{body}</text>
+      <text fg="#808080"> </text>
+      <row gap="2">
+        <text id="theme" fg="#808080">theme: {theme}</text>
+        <text id="swatch" fg="#808080"></text>
+      </row>
+      <text fg="#808080"> </text>
+      <text id="event" fg="#7fd88f">last: ready — try ↑↓, 1-6, t, r, q, or click</text>
+    </column>
+  </row>
+
+  <row gap="2" padding="1" fill="#151515">
+    <text id="chip_theme" fg="#9d7cd8">[t] theme</text>
+    <text id="chip_refresh" fg="#9d7cd8">[r] refresh</text>
+    <text id="chip_quit" fg="#9d7cd8">[q] quit</text>
+    <text fg="#808080" grow="1">click a section or a chip</text>
+  </row>
+</column>

@@ -1,0 +1,9 @@
+pub const debug = false;
+pub const hostModel = true;
+pub const modelFile = "";
+pub const prefillBatch: usize = 1024;
+pub const decisionBatch: usize = 4096;
+pub const wasmKernels = true;
+pub const wasmDot = "asm";
+pub const think = false;
+pub const contextSize: usize = 4096;
