@@ -57,7 +57,10 @@ const State = struct {
 };
 
 pub fn run(gpa: std.mem.Allocator, io: std.Io, size: terminal.Size, status: []const u8) !void {
-    var term = try terminal.Terminal.enter(0);
+    // Keys come from the terminal; when stdin carries data (a pipe/command) that is not a tty,
+    // read them from the controlling terminal instead.
+    const key_fd: c_int = if (terminal.isTty(0)) 0 else (terminal.openTty() orelse 0);
+    var term = try terminal.Terminal.enter(key_fd);
     defer term.leave();
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);

@@ -2,19 +2,18 @@
 //!
 //! STUB: the shell renders (header over a live log pane, plus the included `oxtail_status`
 //! bar). The tail loop, rule matching and action dispatch are TODO — see `renderShell`.
+//! Input can be a file, a pipe, or a command; output is an ANSI frame on a terminal and plain
+//! text when piped.
 //!
 //!   oxtail                  the tailer shell (stub)
-//!   oxtail --csv FILE       render FILE as a width-aligned table (markdown table or CSV)
+//!   oxtail FILE             tail FILE (or `-` for stdin)
+//!   oxtail -- CMD ...       tail the output of CMD
+//!   cmd | oxtail            tail stdin
+//!   oxtail --csv FILE       render FILE (or `-`, or a pipe) as a width-aligned table
 //!   oxtail --prompt "TEXT"  model answer (plain; tokens as they arrive with --stream)
-//!   oxtail --model PATH     override the GGUF baked into this executable
-//!   oxtail --stream         print tokens as they arrive
 //!
 //! Built with Qwen by `scripts/build.sh`; the GGUF is appended to this executable, so the
-//! binary is the whole program (no separate model file). $ELTHUR_MODEL / --model still override
-//! it.
-//!
-//! elthur's forward pass needs a big stack and QNX's default is small, so the work runs on a
-//! spawned thread.
+//! binary is the whole program. $ELTHUR_MODEL / --model still override it.
 
 const std = @import("std");
 const e = @import("elthur");
@@ -22,6 +21,7 @@ const dsl = @import("dsl");
 const views = @import("views");
 const scene_mod = @import("scene");
 const terminal = @import("terminal");
+const kits = @import("kits");
 const build_model = @import("model");
 const llms = @import("llms");
 const tf = @import("table_format");
@@ -43,57 +43,14 @@ const bg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff);
 const ink = dsl.rgb(0xee, 0xee, 0xee, 0xff);
 
 extern "c" fn _exit(code: c_int) noreturn;
-extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
-fn out(m: []const u8) void {
-    _ = std.c.write(1, m.ptr, m.len);
-}
-fn err(m: []const u8) void {
-    _ = std.c.write(2, m.ptr, m.len);
-}
-/// Progress note -> stderr, so it never mixes with a rendered frame.
-fn note(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    err(std.fmt.bufPrint(&buf, fmt, args) catch return);
-}
-
-const PrintSink = struct {
-    print: bool,
-    pub fn emit(self: *PrintSink, event: llms.Event) !void {
-        switch (event) {
-            .token => |chunk| {
-                if (self.print) out(chunk);
-            },
-            else => {},
-        }
+fn countLines(text: []const u8) usize {
+    if (text.len == 0) return 0;
+    var n: usize = 0;
+    for (text) |c| {
+        if (c == '\n') n += 1;
     }
-};
-
-fn secs(ns: u64) f64 {
-    return @as(f64, @floatFromInt(ns)) / 1e9;
-}
-
-fn tokPerSec(tokens: usize, window_ns: u64) f64 {
-    if (window_ns == 0) return 0;
-    return @as(f64, @floatFromInt(tokens)) / secs(window_ns);
-}
-
-fn yn(b: bool) []const u8 {
-    return if (b) "yes" else "no";
-}
-
-/// Per-phase rates for the turn just run, opt-in with QNX_TUI_STATS=1 (prefill is the time to
-/// the first token; decode is everything after). Also reports the comptime GEMM kernels.
-fn reportStats(s: llms.Summary) void {
-    const decode_ns = if (s.generation_ns > s.ttft_ns) s.generation_ns - s.ttft_ns else 0;
-    const decode_tokens = if (s.generated_tokens > 0) s.generated_tokens - 1 else 0;
-    note("oxtail: kernels dotprod={s} i8mm={s} fullfp16={s}\n", .{
-        yn(e.has_dotprod), yn(e.has_i8mm), yn(e.has_fullfp16),
-    });
-    note("oxtail: prefill {d} tok in {d:.2}s = {d:.1} tok/s | decode {d} tok in {d:.2}s = {d:.1} tok/s\n", .{
-        s.prefill_tokens, secs(s.ttft_ns),        tokPerSec(s.prefill_tokens, s.ttft_ns),
-        decode_tokens,    secs(decode_ns),        tokPerSec(decode_tokens, decode_ns),
-    });
+    return if (text[text.len - 1] == '\n') n else n + 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,7 +59,7 @@ fn reportStats(s: llms.Summary) void {
 
 /// The tailer shell: the entry view (`oxtail.html`) with the included status bar
 /// (`oxtail_status.html`) composed into its root.
-fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, source: []const u8) !void {
+fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, text: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
 
@@ -115,20 +72,28 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
         .status = STATUS,
     }, &hv);
     _ = try views.oxtail_status.build(&sc.g, entry, 2, arena, .{
-        .lines = "0",
+        .lines = try std.fmt.allocPrint(arena, "{d}", .{countLines(text)}),
         .rules = "0",
         .actions = "0",
     }, &sv);
 
-    // TODO: open `source`, tail it into `hv.stream`, match rules, dispatch actions and
-    // live-update `sv.{lines,rules,actions}`. For now the shell is static.
-    _ = source;
-    out(scene_mod.renderFrame(&sc, arena, bg));
+    if (hv.stream) |node| try sc.g.setFgText(node, text, ink);
+
+    // TODO: tail `text` live, match rules, dispatch actions, update sv.{rules,actions}.
+    kits.out(scene_mod.renderFrame(&sc, arena, bg));
 }
 
-// ---------------------------------------------------------------------------
-// --csv
-// ---------------------------------------------------------------------------
+/// `--csv`: a width-aligned table (already rendered) in the `csv.html` shell.
+fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, aligned: []const u8) !void {
+    var sc = try scene_mod.open(gpa, io, size);
+    defer sc.deinit();
+    const root = try scene_mod.root(&sc.g);
+    var v = views.csv.Views{};
+    _ = try views.csv.build(&sc.g, root, 0, arena, .{ .title = "table", .subtitle = label }, &v);
+    const content = v.content orelse return error.NoContent;
+    try sc.g.setFgText(try sc.g.node(.text, content, 0), aligned, ink);
+    kits.out(scene_mod.renderFrame(&sc, arena, bg));
+}
 
 const Csv = struct {
     headers: []const []const u8,
@@ -136,11 +101,7 @@ const Csv = struct {
     rows: []const []const []const u8,
 };
 
-/// `--csv FILE`: render FILE as a width-aligned table in the `csv.html` shell. A markdown table
-/// if the file has one, otherwise plain CSV.
-fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, path: []const u8) !void {
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
-
+fn alignedTable(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
     var headers: []const []const u8 = &.{};
     var aligns: []const tf.Align = &.{};
     var rows: []const []const []const u8 = &.{};
@@ -158,17 +119,7 @@ fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
         aligns = csv.aligns;
         rows = csv.rows;
     }
-
-    const aligned = try tf.renderAligned(arena, headers, aligns, rows);
-
-    var sc = try scene_mod.open(gpa, io, size);
-    defer sc.deinit();
-    const root = try scene_mod.root(&sc.g);
-    var v = views.csv.Views{};
-    _ = try views.csv.build(&sc.g, root, 0, arena, .{ .title = "table", .subtitle = path }, &v);
-    const content = v.content orelse return error.NoContent;
-    try sc.g.setFgText(try sc.g.node(.text, content, 0), aligned, ink);
-    out(scene_mod.renderFrame(&sc, arena, bg));
+    return tf.renderAligned(arena, headers, aligns, rows);
 }
 
 /// Minimal CSV: comma separated, no quoting, first row is the header.
@@ -206,14 +157,25 @@ const Args = struct {
     mode: Mode = .shell,
     prompt: []const u8 = "",
     csv: []const u8 = "",
+    file: []const u8 = "",
+    cmd: ?[]const u8 = null,
     model: ?[]const u8 = null,
     stream: bool = false,
+
+    fn label(self: Args) []const u8 {
+        if (self.cmd != null) return "<command>";
+        if (self.csv.len != 0 and !std.mem.eql(u8, self.csv, "-")) return self.csv;
+        if (self.file.len != 0 and !std.mem.eql(u8, self.file, "-")) return self.file;
+        return "<stdin>";
+    }
 };
 
 const USAGE =
     \\oxtail — tail logs and act on them (QNX)
     \\
     \\  oxtail                  the tailer shell (stub)
+    \\  oxtail FILE             tail FILE (or `-` for stdin)
+    \\  oxtail -- CMD ...       tail the output of CMD
     \\  oxtail --csv FILE       render FILE as a width-aligned table
     \\  oxtail --prompt "TEXT"  model answer (plain; tokens as they arrive with --stream)
     \\
@@ -245,10 +207,15 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             i += 1;
             args.csv = std.mem.span(argv[i]);
             args.mode = .csv;
+        } else if (std.mem.eql(u8, a, "--")) {
+            args.cmd = try kits.joinArgs(std.heap.page_allocator, argv[i + 1 .. n]);
+            break;
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             args.mode = .help;
-        } else {
+        } else if (a.len != 0 and a[0] == '-') {
             return error.BadArgs;
+        } else {
+            args.file = a; // first bare path wins
         }
     }
     return args;
@@ -258,6 +225,10 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
 
 var g_args: Args = undefined;
 
+fn optPath(p: []const u8) ?[]const u8 {
+    return if (p.len == 0) null else p;
+}
+
 fn work() void {
     const gpa = std.heap.page_allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -265,51 +236,69 @@ fn work() void {
     const arena = arena_state.allocator();
 
     const size = terminal.size();
-    note("oxtail: terminal {d}x{d}\n", .{ size.w, size.h });
+    kits.note("oxtail: terminal {d}x{d}\n", .{ size.w, size.h });
 
     if (g_args.mode == .help) {
-        out(USAGE);
+        kits.out(USAGE);
         return;
     }
 
-    // `--model PATH` overrides; otherwise the GGUF baked into this executable is used.
-    if (g_args.model) |path| {
-        const z = arena.dupeSentinel(u8, path, 0) catch return;
-        _ = setenv("ELTHUR_MODEL", z.ptr, 1);
-        note("oxtail: loading {s} ({s})\n", .{ path, build_model.name });
-    } else {
-        note("oxtail: loading baked {s} model\n", .{build_model.name});
-    }
-
-    const system_z: [*:0]const u8 = SYSTEM;
-    const model = e.model_create_ex(system_z, MAX_TOKENS, 0.0, 0.9, 40) orelse {
-        note("oxtail: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
+    kits.note("oxtail: loading baked {s} model\n", .{build_model.name});
+    const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
+        kits.note("oxtail: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
         _exit(1);
     };
     defer e.model_free(model);
 
     switch (g_args.mode) {
-        .shell => renderShell(arena, gpa, size, "<stdin>") catch |e2| {
-            note("oxtail: shell failed ({s})\n", .{@errorName(e2)});
-            _exit(1);
+        .shell => {
+            const input = kits.readIfPresent(arena, optPath(g_args.file), g_args.cmd) catch |e2| {
+                kits.note("oxtail: input failed ({s})\n", .{@errorName(e2)});
+                _exit(1);
+            };
+            const text = input orelse "waiting for input…";
+            switch (kits.outMode()) {
+                .plain => kits.out(text),
+                .frame => renderShell(arena, gpa, size, text) catch |e2| {
+                    kits.note("oxtail: shell failed ({s})\n", .{@errorName(e2)});
+                    _exit(1);
+                },
+            }
         },
-        .csv => renderCsv(arena, gpa, size, g_args.csv) catch |e2| {
-            note("oxtail: --csv failed ({s})\n", .{@errorName(e2)});
-            _exit(1);
+        .csv => {
+            const text = kits.readInput(arena, optPath(if (g_args.csv.len != 0) g_args.csv else g_args.file), g_args.cmd) catch |e2| {
+                kits.note("oxtail: input failed ({s})\n", .{@errorName(e2)});
+                _exit(1);
+            };
+            const aligned = alignedTable(arena, text) catch |e2| {
+                kits.note("oxtail: table failed ({s})\n", .{@errorName(e2)});
+                _exit(1);
+            };
+            switch (kits.outMode()) {
+                .plain => kits.out(aligned),
+                .frame => renderCsv(arena, gpa, size, g_args.label(), aligned) catch |e2| {
+                    kits.note("oxtail: --csv failed ({s})\n", .{@errorName(e2)});
+                    _exit(1);
+                },
+            }
         },
         .prompt => {
-            var sink = PrintSink{ .print = g_args.stream };
+            var prompt = g_args.prompt;
+            if (prompt.len == 0 and !terminal.isTty(0)) {
+                prompt = kits.readStdinTrimmed(arena) catch "";
+            }
+            var sink = kits.PrintSink{ .print = g_args.stream };
             const summary = llms.run(arena, io, model, .{
-                .messages = &.{.{ .role = "user", .content = g_args.prompt }},
+                .messages = &.{.{ .role = "user", .content = prompt }},
                 .system = SYSTEM,
                 .max_tokens = MAX_TOKENS,
             }, &sink) catch |e2| {
-                note("oxtail: --prompt failed ({s})\n", .{@errorName(e2)});
+                kits.note("oxtail: --prompt failed ({s})\n", .{@errorName(e2)});
                 _exit(1);
             };
-            if (g_args.stream) out("\n");
-            note("oxtail: generated {d} tokens\n", .{summary.generated_tokens});
-            if (std.c.getenv("QNX_TUI_STATS") != null) reportStats(summary);
+            if (g_args.stream) kits.out("\n");
+            kits.note("oxtail: generated {d} tokens\n", .{summary.generated_tokens});
+            if (std.c.getenv("QNX_TUI_STATS") != null) kits.reportStats("oxtail", summary);
         },
         .help => {},
     }
@@ -321,11 +310,11 @@ fn workThread() void {
 
 export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     g_args = parseArgs(argv, argc) catch {
-        out(USAGE);
+        kits.out(USAGE);
         return 2;
     };
     const t = std.Thread.spawn(.{ .stack_size = 1 << 29 }, workThread, .{}) catch {
-        err("oxtail: thread spawn failed\n");
+        kits.err("oxtail: thread spawn failed\n");
         return 1;
     };
     t.join();

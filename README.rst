@@ -34,9 +34,15 @@ Run
 
    ./scripts/run.sh oxtail  --csv data.csv  # oxtail: width-aligned table
    ./scripts/run.sh oxtail  --prompt "..."  # oxtail: model answer
+   printf 'log line\n' | ./scripts/run.sh oxtail        # oxtail: tail a pipe
+   ./scripts/run.sh oxtail -- ps -A          # oxtail: tail a command
    ./scripts/run.sh swatcat FILE            # swatcat: viewer shell
    ./scripts/run.sh swatcat --doc file.md   # swatcat: markdown document
    ./scripts/run.sh swatcat --tui           # swatcat: interaction harness (keys + clicks)
+   cat file | ./scripts/run.sh swatcat      # swatcat: show a pipe
+
+   # Input: a file, `-` (stdin), `-- CMD ...`, or a pipe. Output: an ANSI frame on a
+   # terminal, plain text when piped.
 
 Build
 -----
@@ -65,6 +71,7 @@ Test
 
    ./tests/test.sh
    ./tests/interactive.sh 60 '1t3rq'
+   ./tests/pipes.sh
 
 Guest
 -----

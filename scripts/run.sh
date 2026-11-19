@@ -22,10 +22,12 @@ HOST="${QNX_HOST:-root@127.0.0.1}"
 SSH=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i "$KEY" -p "$PORT")
 SCP=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i "$KEY" -P "$PORT")
 
-step() { printf '\n== [%s] %s ==\n' "$1" "$2"; }
-note() { printf '   %s\n' "$1"; }
+# Progress goes to stderr: stdout is reserved for the running program's output, so
+# `./scripts/run.sh oxtail | grep …` sees only the app, never these notes.
+step() { printf '\n== [%s] %s ==\n' "$1" "$2" >&2; }
+note() { printf '   %s\n' "$1" >&2; }
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
-guest() { ssh "${SSH[@]}" "$HOST" "$@"; }
+guest() { ssh "${SSH[@]}" "$HOST" "$@" </dev/null; }
 guest_has() { guest "test -e '$1'" >/dev/null 2>&1; }
 
 # POSIX single-quoting for the remote shell. bash's `printf %q` emits `$'...'` when the value
@@ -209,5 +211,18 @@ remote_cmd="${env_prelude}chmod +x $REMOTE && exec $REMOTE"
 if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
   for a in "${RUN_ARGS[@]}"; do remote_cmd+=" $(sh_quote "$a")"; done
 fi
-printf '\n'
-ssh -tt "${SSH[@]}" "$HOST" "$remote_cmd"
+printf '\n' >&2
+# A pty (`-tt`) is only for interactive runs. When stdin is piped, allocate none, so the local
+# pipe reaches the remote program's stdin and its stdout comes straight back (bare `ssh`).
+use_tty=1
+if [ ! -t 0 ]; then
+  use_tty=0
+  if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
+    for a in "${RUN_ARGS[@]}"; do [ "$a" = "--tui" ] && use_tty=1; done
+  fi
+fi
+if [ "$use_tty" = 1 ]; then
+  ssh -tt "${SSH[@]}" "$HOST" "$remote_cmd"
+else
+  ssh "${SSH[@]}" "$HOST" "$remote_cmd"
+fi

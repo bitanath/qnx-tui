@@ -46,9 +46,11 @@ are all off and only the portable fallbacks compile (~3× slower prefill). `buil
   Both are **stubs** — the shell, render modes and model all work; the real behaviour is `TODO`
   in `apps/<name>/<name>.zig`.
 - **`interface/app/`** — `main` (the framework **smoke test**: loads the baked model, runs one
-  generation, exits), `llms` (elthur streaming wrapper), `dsl` (substrate over OpenTUI),
-  `transpiler` (`.html` → Zig), `session` (the `--tui` harness, shared with swatcat), `scene`,
-  `terminal` (`scene`/`terminal`/`session` are named modules so an app under `apps/` can use them).
+  generation, exits), `kits` (the shared app kit: logging, token sink + stats, model bootstrap,
+  and stdin/file/`-- CMD` input sources + framed/plain output), `llms` (elthur streaming wrapper),
+  `dsl` (substrate over OpenTUI), `transpiler` (`.html` → Zig), `session` (the `--tui` harness,
+  shared with swatcat), `scene`, `terminal` (all are named modules so an app under `apps/` can use
+  them).
 - **`interface/agents/`** — the engine, **9 files, LFM/Qwen-only**: `index` (C ABI), `constants`
   (types/config + logging/time), `accelerator` (own-exe/GGUF mapping, threads, streaming `Session`),
   `ops` (GGUF parse + weight load), `tfm` (forward pass), `genny` (generation + tokenizers/chat),

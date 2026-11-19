@@ -197,6 +197,8 @@ COMPONENTS=( --dep dsl --dep spec --dep stream_status --dep width --dep table_fo
 # The interactive harness, shared with swatcat.
 SESSION_MODULE=( --dep dsl --dep views --dep theme --dep scene --dep terminal \
   -Msession="$ROOT/interface/app/session.zig" )
+# The shared app kit (logging, token sink + stats, model bootstrap, stdin/file/`-- CMD` sources).
+KITS=( --dep elthur --dep llms --dep terminal -Mkits="$ROOT/interface/app/kits.zig" )
 SPARK=( -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
 DITHER=( -Mdither_area_utils="$ROOT/interface/utils/dither_area_utils.zig" )
 IFACE=( --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_area_utils --dep theme \
@@ -238,17 +240,17 @@ for n in "${APPS[@]}"; do
   case "$n" in
     swatcat)
       ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
-        --dep scene --dep terminal --dep session --dep components )
+        --dep scene --dep terminal --dep session --dep components --dep kits )
       EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
-        "${COMPONENTS[@]}" "${SESSION_MODULE[@]}" ) ;;
+        "${COMPONENTS[@]}" "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
     oxtail)
       ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
-        --dep scene --dep terminal --dep table_format )
-      EXTRA=( "${WIDTH[@]}" "${TABLE[@]}" ) ;;
+        --dep scene --dep terminal --dep table_format --dep kits )
+      EXTRA=( "${WIDTH[@]}" "${TABLE[@]}" "${KITS[@]}" ) ;;
     *)
       ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
-        --dep scene --dep terminal )
-      EXTRA=() ;;
+        --dep scene --dep terminal --dep kits )
+      EXTRA=( "${KITS[@]}" ) ;;
   esac
   zig_obj "$ROOT/apps/$n/$n.zig" "$B/obj/${n}_$ARCH.o" \
     "${ROOT_DEPS[@]}" \
@@ -272,6 +274,10 @@ echo "   render (substrate + components + interface)"
 zig_obj "$ROOT/tests/render.zig" "$B/obj/render_$ARCH.o" \
   --dep dsl --dep components --dep interface --dep cli_status -Mroot="$ROOT/tests/render.zig" \
   "${OT[@]}"
+
+echo "   stub (pipe / command test helper)"
+zig_obj "$ROOT/tests/stub.zig" "$B/obj/stub_$ARCH.o" \
+  -Mroot="$ROOT/tests/stub.zig"
 
 ls -l "$B/obj"/*.o | awk '{printf "   %8.1f KB  %s\n", $5/1024, $9}'
 
@@ -311,6 +317,8 @@ docker exec qnx-qsc bash -c "
 
   echo '   linking modules (no UI)'
   qcc -V$QCC_V '$CB/obj/modules_$ARCH.o' -o '$CB/bin/modules_$ARCH' -lm
+  echo '   linking stub (no UI)'
+  qcc -V$QCC_V '$CB/obj/stub_$ARCH.o' -o '$CB/bin/stub_$ARCH' -lm
 
   for b in $UI_BINS; do
     echo \"   linking \$b\"

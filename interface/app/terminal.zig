@@ -11,6 +11,21 @@ const std = @import("std");
 /// `_IOR('t', 104, struct winsize)` — the QNX/BSD value.
 const TIOCGWINSZ: c_ulong = 0x40087468;
 extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
+extern "c" fn isatty(fd: c_int) c_int;
+extern "c" fn open(path: [*:0]const u8, oflag: c_int, ...) c_int;
+const O_RDWR: c_int = 2;
+
+/// True when `fd` is a terminal. Used to pick framed vs plain output, and whether stdin is
+/// data (a pipe/FIFO) rather than the keyboard.
+pub fn isTty(fd: c_int) bool {
+    return isatty(fd) == 1;
+}
+
+/// The controlling terminal, for reading keys when stdin carries data (a pipe/command) instead.
+pub fn openTty() ?c_int {
+    const fd = open("/dev/tty", O_RDWR);
+    return if (fd >= 0) fd else null;
+}
 
 pub const winsize = extern struct { row: u16, col: u16, xpixel: u16, ypixel: u16 };
 pub const Size = struct { w: u32, h: u32 };

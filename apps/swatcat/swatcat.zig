@@ -1,19 +1,18 @@
 //! swatcat — a cat-like file viewer for QNX, with a markdown document mode and the interactive
-//! TUI harness.
+//! TUI harness. Input can be a file, a pipe, or a command; output is an ANSI frame on a
+//! terminal and plain text when piped.
 //!
 //!   swatcat                 the viewer shell (stub)
-//!   swatcat FILE            show FILE (body still stubbed)
-//!   swatcat --doc FILE      render FILE as a markdown document
-//!   swatcat --tui           interaction harness: keys + clicks (no model use)
+//!   swatcat FILE            show FILE (or `-` for stdin)
+//!   swatcat -- CMD ...      show the output of CMD
+//!   cat FILE | swatcat      show stdin
+//!   swatcat --doc FILE      render FILE (or `-`, or a pipe) as a markdown document
+//!   swatcat --tui           interaction harness: keys + clicks
 //!   swatcat --prompt "TEXT" model answer (plain; tokens as they arrive with --stream)
 //!   swatcat --model PATH    override the GGUF baked into this executable
-//!   swatcat --stream        print tokens as they arrive
 //!
 //! Built with LFM by `scripts/build.sh`; the GGUF is appended to this executable, so the binary
-//! is the whole program (no separate model file). $ELTHUR_MODEL / --model still override it.
-//!
-//! elthur's forward pass needs a big stack and QNX's default is small, so the work runs on a
-//! spawned thread.
+//! is the whole program. $ELTHUR_MODEL / --model still override it.
 
 const std = @import("std");
 const e = @import("elthur");
@@ -23,6 +22,7 @@ const scene_mod = @import("scene");
 const terminal = @import("terminal");
 const session = @import("session");
 const components = @import("components");
+const kits = @import("kits");
 const build_model = @import("model");
 const llms = @import("llms");
 
@@ -45,66 +45,23 @@ const grey = dsl.rgb(0x80, 0x80, 0x80, 0xff);
 const amber = dsl.rgb(0xfa, 0xb2, 0x83, 0xff);
 
 extern "c" fn _exit(code: c_int) noreturn;
-extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
-fn out(m: []const u8) void {
-    _ = std.c.write(1, m.ptr, m.len);
-}
-fn err(m: []const u8) void {
-    _ = std.c.write(2, m.ptr, m.len);
-}
-/// Progress note -> stderr, so it never mixes with a rendered frame.
-fn note(comptime fmt: []const u8, args: anytype) void {
-    var buf: [4096]u8 = undefined;
-    err(std.fmt.bufPrint(&buf, fmt, args) catch return);
-}
-
-const PrintSink = struct {
-    print: bool,
-    pub fn emit(self: *PrintSink, event: llms.Event) !void {
-        switch (event) {
-            .token => |chunk| {
-                if (self.print) out(chunk);
-            },
-            else => {},
-        }
+fn countLines(text: []const u8) usize {
+    if (text.len == 0) return 0;
+    var n: usize = 0;
+    for (text) |c| {
+        if (c == '\n') n += 1;
     }
-};
-
-fn secs(ns: u64) f64 {
-    return @as(f64, @floatFromInt(ns)) / 1e9;
-}
-
-fn tokPerSec(tokens: usize, window_ns: u64) f64 {
-    if (window_ns == 0) return 0;
-    return @as(f64, @floatFromInt(tokens)) / secs(window_ns);
-}
-
-fn yn(b: bool) []const u8 {
-    return if (b) "yes" else "no";
-}
-
-/// Per-phase rates for the turn just run, opt-in with QNX_TUI_STATS=1 (prefill is the time to
-/// the first token; decode is everything after). Also reports the comptime GEMM kernels.
-fn reportStats(s: llms.Summary) void {
-    const decode_ns = if (s.generation_ns > s.ttft_ns) s.generation_ns - s.ttft_ns else 0;
-    const decode_tokens = if (s.generated_tokens > 0) s.generated_tokens - 1 else 0;
-    note("swatcat: kernels dotprod={s} i8mm={s} fullfp16={s}\n", .{
-        yn(e.has_dotprod), yn(e.has_i8mm), yn(e.has_fullfp16),
-    });
-    note("swatcat: prefill {d} tok in {d:.2}s = {d:.1} tok/s | decode {d} tok in {d:.2}s = {d:.1} tok/s\n", .{
-        s.prefill_tokens, secs(s.ttft_ns),        tokPerSec(s.prefill_tokens, s.ttft_ns),
-        decode_tokens,    secs(decode_ns),        tokPerSec(decode_tokens, decode_ns),
-    });
+    return if (text[text.len - 1] == '\n') n else n + 1;
 }
 
 // ---------------------------------------------------------------------------
-// modes
+// framed modes
 // ---------------------------------------------------------------------------
 
 /// The viewer shell: the entry view (`swatcat.html`) with the included status bar
 /// (`swatcat_status.html`) composed into its root.
-fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, path: []const u8) !void {
+fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, body: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
 
@@ -115,28 +72,25 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     const entry = try views.swatcat.build(&sc.g, root, 0, arena, .{
         .title = "swatcat",
         .status = STATUS,
-        .body = "<file body pending>",
+        .body = body,
     }, &hv);
     _ = try views.swatcat_status.build(&sc.g, entry, 2, arena, .{
-        .path = path,
-        .lines = "0",
-        .bytes = "0",
+        .path = label,
+        .lines = try std.fmt.allocPrint(arena, "{d}", .{countLines(body)}),
+        .bytes = try std.fmt.allocPrint(arena, "{d}", .{body.len}),
     }, &sv);
 
-    // TODO: read `path`, render its bytes into `hv.body` with wrapping/paging, and
-    // live-update `sv.{lines,bytes}`. For now the shell is static.
-    out(scene_mod.renderFrame(&sc, arena, bg));
+    kits.out(scene_mod.renderFrame(&sc, arena, bg));
 }
 
-/// `--doc FILE`: render FILE as a markdown document in the `doc.html` shell.
-fn renderDoc(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, path: []const u8) !void {
-    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
+/// `--doc`: render markdown into the `doc.html` shell.
+fn renderDoc(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, text: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
 
     const root = try scene_mod.root(&sc.g);
     var v = views.doc.Views{};
-    _ = try views.doc.build(&sc.g, root, 0, arena, .{ .title = "document", .subtitle = path }, &v);
+    _ = try views.doc.build(&sc.g, root, 0, arena, .{ .title = "document", .subtitle = label }, &v);
     const content = v.content orelse return error.NoContent;
     _ = components.markdown.build(&sc.g, content, 0, arena, .{
         .content = text,
@@ -144,7 +98,7 @@ fn renderDoc(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
         .foreground = ink,
         .muted = grey,
     }) catch {};
-    out(scene_mod.renderFrame(&sc, arena, bg));
+    kits.out(scene_mod.renderFrame(&sc, arena, bg));
 }
 
 // ---------------------------------------------------------------------------
@@ -157,16 +111,24 @@ const Args = struct {
     mode: Mode = .shell,
     prompt: []const u8 = "",
     doc: []const u8 = "",
-    file: []const u8 = "<none>",
+    file: []const u8 = "",
+    cmd: ?[]const u8 = null,
     model: ?[]const u8 = null,
     stream: bool = false,
+
+    fn label(self: Args) []const u8 {
+        if (self.cmd != null) return "<command>";
+        if (self.file.len != 0 and !std.mem.eql(u8, self.file, "-")) return self.file;
+        return "<stdin>";
+    }
 };
 
 const USAGE =
     \\swatcat — a cat-like file viewer (QNX)
     \\
     \\  swatcat                 the viewer shell (stub)
-    \\  swatcat FILE            show FILE (body still stubbed)
+    \\  swatcat FILE            show FILE (or `-` for stdin)
+    \\  swatcat -- CMD ...      show the output of CMD
     \\  swatcat --doc FILE      render FILE as a markdown document
     \\  swatcat --tui           interaction harness: keys + clicks
     \\  swatcat --prompt "TEXT" model answer (plain; tokens as they arrive with --stream)
@@ -201,6 +163,9 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             args.mode = .doc;
         } else if (std.mem.eql(u8, a, "--tui")) {
             args.mode = .tui;
+        } else if (std.mem.eql(u8, a, "--")) {
+            args.cmd = try kits.joinArgs(std.heap.page_allocator, argv[i + 1 .. n]);
+            break;
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             args.mode = .help;
         } else if (a.len != 0 and a[0] == '-') {
@@ -223,58 +188,77 @@ fn work() void {
     const arena = arena_state.allocator();
 
     const size = terminal.size();
-    note("swatcat: terminal {d}x{d}\n", .{ size.w, size.h });
+    kits.note("swatcat: terminal {d}x{d}\n", .{ size.w, size.h });
 
     if (g_args.mode == .help) {
-        out(USAGE);
+        kits.out(USAGE);
         return;
     }
 
-    // `--model PATH` overrides; otherwise the GGUF baked into this executable is used.
-    if (g_args.model) |path| {
-        const z = arena.dupeSentinel(u8, path, 0) catch return;
-        _ = setenv("ELTHUR_MODEL", z.ptr, 1);
-        note("swatcat: loading {s} ({s})\n", .{ path, build_model.name });
-    } else {
-        note("swatcat: loading baked {s} model\n", .{build_model.name});
-    }
-
-    const system_z: [*:0]const u8 = SYSTEM;
-    const model = e.model_create_ex(system_z, MAX_TOKENS, 0.0, 0.9, 40) orelse {
-        note("swatcat: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
+    kits.note("swatcat: loading baked {s} model\n", .{build_model.name});
+    const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
+        kits.note("swatcat: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
         _exit(1);
     };
     defer e.model_free(model);
 
     switch (g_args.mode) {
-        .shell => renderShell(arena, gpa, size, g_args.file) catch |e2| {
-            note("swatcat: shell failed ({s})\n", .{@errorName(e2)});
-            _exit(1);
+        .shell => {
+            const input = kits.readIfPresent(arena, optPath(g_args.file), g_args.cmd) catch |e2| {
+                kits.note("swatcat: input failed ({s})\n", .{@errorName(e2)});
+                _exit(1);
+            };
+            const body = input orelse "<no input — pipe a file, pass a path, or `-- CMD`>";
+            switch (kits.outMode()) {
+                .plain => kits.out(body),
+                .frame => renderShell(arena, gpa, size, g_args.label(), body) catch |e2| {
+                    kits.note("swatcat: shell failed ({s})\n", .{@errorName(e2)});
+                    _exit(1);
+                },
+            }
         },
-        .doc => renderDoc(arena, gpa, size, g_args.doc) catch |e2| {
-            note("swatcat: --doc failed ({s})\n", .{@errorName(e2)});
-            _exit(1);
+        .doc => {
+            const text = kits.readInput(arena, optPath(g_args.doc), g_args.cmd) catch |e2| {
+                kits.note("swatcat: input failed ({s})\n", .{@errorName(e2)});
+                _exit(1);
+            };
+            switch (kits.outMode()) {
+                .plain => kits.out(text),
+                .frame => renderDoc(arena, gpa, size, g_args.label(), text) catch |e2| {
+                    kits.note("swatcat: --doc failed ({s})\n", .{@errorName(e2)});
+                    _exit(1);
+                },
+            }
         },
         .tui => session.run(gpa, io, size, STATUS) catch |e2| {
-            note("swatcat: --tui failed ({s})\n", .{@errorName(e2)});
+            kits.note("swatcat: --tui failed ({s})\n", .{@errorName(e2)});
             _exit(1);
         },
         .prompt => {
-            var sink = PrintSink{ .print = g_args.stream };
+            var prompt = g_args.prompt;
+            if (prompt.len == 0 and !terminal.isTty(0)) {
+                prompt = kits.readStdinTrimmed(arena) catch "";
+            }
+            var sink = kits.PrintSink{ .print = g_args.stream };
             const summary = llms.run(arena, io, model, .{
-                .messages = &.{.{ .role = "user", .content = g_args.prompt }},
+                .messages = &.{.{ .role = "user", .content = prompt }},
                 .system = SYSTEM,
                 .max_tokens = MAX_TOKENS,
             }, &sink) catch |e2| {
-                note("swatcat: --prompt failed ({s})\n", .{@errorName(e2)});
+                kits.note("swatcat: --prompt failed ({s})\n", .{@errorName(e2)});
                 _exit(1);
             };
-            if (g_args.stream) out("\n");
-            note("swatcat: generated {d} tokens\n", .{summary.generated_tokens});
-            if (std.c.getenv("QNX_TUI_STATS") != null) reportStats(summary);
+            if (g_args.stream) kits.out("\n");
+            kits.note("swatcat: generated {d} tokens\n", .{summary.generated_tokens});
+            if (std.c.getenv("QNX_TUI_STATS") != null) kits.reportStats("swatcat", summary);
         },
         .help => {},
     }
+}
+
+/// Treat the empty string as "no path" so `source` falls through to stdin.
+fn optPath(p: []const u8) ?[]const u8 {
+    return if (p.len == 0) null else p;
 }
 
 fn workThread() void {
@@ -283,11 +267,11 @@ fn workThread() void {
 
 export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     g_args = parseArgs(argv, argc) catch {
-        out(USAGE);
+        kits.out(USAGE);
         return 2;
     };
     const t = std.Thread.spawn(.{ .stack_size = 1 << 29 }, workThread, .{}) catch {
-        err("swatcat: thread spawn failed\n");
+        kits.err("swatcat: thread spawn failed\n");
         return 1;
     };
     t.join();
