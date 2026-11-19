@@ -23,7 +23,7 @@ guest() { ssh "${SSH[@]}" "$HOST" "$@"; }
 say() { printf '   %s\n' "$1"; }
 
 # Start clean: a leftover session would fight over the pty.
-for pid in $(guest 'pidin ar | grep -a /tmp/qnx-tui_aarch64le | grep -v grep | cut -d" " -f1' 2>/dev/null); do
+for pid in $(guest 'pidin ar | grep -a /tmp/swatcat_aarch64le | grep -v grep | cut -d" " -f1' 2>/dev/null); do
   guest "kill $pid" >/dev/null 2>&1 || true
 done
 
@@ -42,7 +42,7 @@ printf '\n== probe: %ss, keys %s ==\n' "$TOTAL" "$KEYS"
   done
   sleep 1
   printf '%b' "$KEYS"
-) | "$ROOT/scripts/run.sh" --tui > "$OUT" 2>&1 &
+) | "$ROOT/scripts/run.sh" swatcat --tui > "$OUT" 2>&1 &
 CLIENT=$!
 
 deadline=$(( $(date +%s) + TOTAL ))
@@ -58,7 +58,7 @@ done
 if kill -0 "$CLIENT" 2>/dev/null; then
   say "HUNG: still alive after ${TOTAL}s — killing the client and the guest process"
   kill "$CLIENT" 2>/dev/null || true
-  for pid in $(guest 'pidin ar | grep -a /tmp/qnx-tui_aarch64le | grep -v grep | cut -d" " -f1' 2>/dev/null); do
+  for pid in $(guest 'pidin ar | grep -a /tmp/swatcat_aarch64le | grep -v grep | cut -d" " -f1' 2>/dev/null); do
     guest "kill $pid" >/dev/null 2>&1 || true
   done
   wait "$CLIENT" 2>/dev/null || true

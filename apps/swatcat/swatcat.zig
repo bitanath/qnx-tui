@@ -1,20 +1,19 @@
-//! swatcat — a cat-like file viewer for QNX.
-//!
-//! STUB: the shell renders (header over a file body, plus the included `swatcat_status`
-//! bar). Reading, paging and scrolling the file are TODO — see `renderShell`.
+//! swatcat — a cat-like file viewer for QNX, with a markdown document mode and the interactive
+//! TUI harness.
 //!
 //!   swatcat                 the viewer shell (stub)
 //!   swatcat FILE            show FILE (body still stubbed)
+//!   swatcat --doc FILE      render FILE as a markdown document
+//!   swatcat --tui           interaction harness: keys + clicks (no model use)
 //!   swatcat --prompt "TEXT" model answer (plain; tokens as they arrive with --stream)
 //!   swatcat --model PATH    override the GGUF baked into this executable
 //!   swatcat --stream        print tokens as they arrive
 //!
-//! Built with LFM by `scripts/build.sh`; the GGUF is appended to this executable, so
-//! the binary is the whole program (no separate model file). $ELTHUR_MODEL / --model
-//! still override it.
+//! Built with LFM by `scripts/build.sh`; the GGUF is appended to this executable, so the binary
+//! is the whole program (no separate model file). $ELTHUR_MODEL / --model still override it.
 //!
-//! elthur's forward pass needs a big stack and QNX's default is small, so the work runs
-//! on a spawned thread.
+//! elthur's forward pass needs a big stack and QNX's default is small, so the work runs on a
+//! spawned thread.
 
 const std = @import("std");
 const e = @import("elthur");
@@ -22,6 +21,8 @@ const dsl = @import("dsl");
 const views = @import("views");
 const scene_mod = @import("scene");
 const terminal = @import("terminal");
+const session = @import("session");
+const components = @import("components");
 const build_model = @import("model");
 const llms = @import("llms");
 
@@ -39,6 +40,9 @@ const SYSTEM = "You are a helpful assistant. Be concise.";
 const STATUS = "swatcat · " ++ build_model.name ++ " · QNX aarch64le";
 
 const bg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff);
+const ink = dsl.rgb(0xee, 0xee, 0xee, 0xff);
+const grey = dsl.rgb(0x80, 0x80, 0x80, 0xff);
+const amber = dsl.rgb(0xfa, 0xb2, 0x83, 0xff);
 
 extern "c" fn _exit(code: c_int) noreturn;
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
@@ -95,10 +99,10 @@ fn reportStats(s: llms.Summary) void {
 }
 
 // ---------------------------------------------------------------------------
-// the shell
+// modes
 // ---------------------------------------------------------------------------
 
-/// Paint the swatcat shell: the entry view (`swatcat.html`) with the included status bar
+/// The viewer shell: the entry view (`swatcat.html`) with the included status bar
 /// (`swatcat_status.html`) composed into its root.
 fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, path: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
@@ -108,8 +112,6 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     var hv = views.swatcat.Views{};
     var sv = views.swatcat_status.Views{};
 
-    // The entry view is the root child; the status partial is appended after the entry's
-    // own children (header row = 0, body box = 1), so index 2 lands at the bottom.
     const entry = try views.swatcat.build(&sc.g, root, 0, arena, .{
         .title = "swatcat",
         .status = STATUS,
@@ -126,15 +128,35 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     out(scene_mod.renderFrame(&sc, arena, bg));
 }
 
+/// `--doc FILE`: render FILE as a markdown document in the `doc.html` shell.
+fn renderDoc(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, path: []const u8) !void {
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
+    var sc = try scene_mod.open(gpa, io, size);
+    defer sc.deinit();
+
+    const root = try scene_mod.root(&sc.g);
+    var v = views.doc.Views{};
+    _ = try views.doc.build(&sc.g, root, 0, arena, .{ .title = "document", .subtitle = path }, &v);
+    const content = v.content orelse return error.NoContent;
+    _ = components.markdown.build(&sc.g, content, 0, arena, .{
+        .content = text,
+        .accent = amber,
+        .foreground = ink,
+        .muted = grey,
+    }) catch {};
+    out(scene_mod.renderFrame(&sc, arena, bg));
+}
+
 // ---------------------------------------------------------------------------
 // argv
 // ---------------------------------------------------------------------------
 
-const Mode = enum { shell, prompt, help };
+const Mode = enum { shell, prompt, doc, tui, help };
 
 const Args = struct {
     mode: Mode = .shell,
     prompt: []const u8 = "",
+    doc: []const u8 = "",
     file: []const u8 = "<none>",
     model: ?[]const u8 = null,
     stream: bool = false,
@@ -145,6 +167,8 @@ const USAGE =
     \\
     \\  swatcat                 the viewer shell (stub)
     \\  swatcat FILE            show FILE (body still stubbed)
+    \\  swatcat --doc FILE      render FILE as a markdown document
+    \\  swatcat --tui           interaction harness: keys + clicks
     \\  swatcat --prompt "TEXT" model answer (plain; tokens as they arrive with --stream)
     \\
     \\  --model PATH            override the GGUF baked into this executable
@@ -170,6 +194,13 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             i += 1;
             args.prompt = std.mem.span(argv[i]);
             args.mode = .prompt;
+        } else if (std.mem.eql(u8, a, "--doc")) {
+            if (i + 1 >= n) return error.BadArgs;
+            i += 1;
+            args.doc = std.mem.span(argv[i]);
+            args.mode = .doc;
+        } else if (std.mem.eql(u8, a, "--tui")) {
+            args.mode = .tui;
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             args.mode = .help;
         } else if (a.len != 0 and a[0] == '-') {
@@ -218,6 +249,14 @@ fn work() void {
     switch (g_args.mode) {
         .shell => renderShell(arena, gpa, size, g_args.file) catch |e2| {
             note("swatcat: shell failed ({s})\n", .{@errorName(e2)});
+            _exit(1);
+        },
+        .doc => renderDoc(arena, gpa, size, g_args.doc) catch |e2| {
+            note("swatcat: --doc failed ({s})\n", .{@errorName(e2)});
+            _exit(1);
+        },
+        .tui => session.run(gpa, io, size, STATUS) catch |e2| {
+            note("swatcat: --tui failed ({s})\n", .{@errorName(e2)});
             _exit(1);
         },
         .prompt => {

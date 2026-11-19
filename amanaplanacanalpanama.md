@@ -41,13 +41,14 @@ are all off and only the portable fallbacks compile (~3× slower prefill). `buil
 ## Layout
 
 - **`apps/`** — the two standalone tools, each a self-contained binary with its own GGUF baked in:
-  `swatcat` (cat-like viewer, **LFM**) and `oxtail` (log tailer + action taker, **Qwen**). Each app
-  is one entry `.html` plus partials, composed in Zig (see below). Both are **stubs** — the shell
-  renders and the model loads; the real behaviour is `TODO` in `apps/<name>/<name>.zig`.
-- **`interface/app/`** — `main` (the framework's reference host: `--prompt/--csv/--doc/--tui`),
-  `llms` (elthur streaming wrapper), `dsl` (substrate over OpenTUI), `transpiler` (`.html` → Zig),
-  `session` (the `--tui` harness), `scene`, `terminal` (`scene`/`terminal` are named modules so an
-  app under `apps/` can use them).
+  `swatcat` (file viewer, **LFM**; `--doc` markdown + `--tui` interactive harness) and `oxtail`
+  (log tailer + action taker, **Qwen**; `--csv` table). Views live in `apps/<name>/views/*.html`.
+  Both are **stubs** — the shell, render modes and model all work; the real behaviour is `TODO`
+  in `apps/<name>/<name>.zig`.
+- **`interface/app/`** — `main` (the framework **smoke test**: loads the baked model, runs one
+  generation, exits), `llms` (elthur streaming wrapper), `dsl` (substrate over OpenTUI),
+  `transpiler` (`.html` → Zig), `session` (the `--tui` harness, shared with swatcat), `scene`,
+  `terminal` (`scene`/`terminal`/`session` are named modules so an app under `apps/` can use them).
 - **`interface/agents/`** — the engine, **9 files, LFM/Qwen-only**: `index` (C ABI), `constants`
   (types/config + logging/time), `accelerator` (own-exe/GGUF mapping, threads, streaming `Session`),
   `ops` (GGUF parse + weight load), `tfm` (forward pass), `genny` (generation + tokenizers/chat),

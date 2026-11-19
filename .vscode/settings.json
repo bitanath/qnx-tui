@@ -1,5 +1,5 @@
 {
-  // `interface/views/*.html` are plain HTML, but the tags/attributes are the TUI vocabulary
+  // `apps/<name>/views/*.html` are plain HTML, but the tags/attributes are the TUI vocabulary
   // (see interface/app/transpiler.zig). This teaches VS Code's HTML language service about them,
   // so completion/hover work and there are no "unknown tag" squiggles.
   "html.customData": [".vscode/qnx-tui-html-data.json"],

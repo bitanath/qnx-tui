@@ -3,12 +3,12 @@
 #
 #   ./scripts/build.sh [--app oxtail|swatcat] [--model LFM|Qwen]
 #
-# Builds the framework's reference binary (qnx-tui) plus the apps in apps/ (oxtail,
+# Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (oxtail,
 # swatcat). Each gets its OWN GGUF **baked into the executable**:
 #
-#   qnx-tui  the framework reference host  --model (default LFM)
-#   swatcat  cat-like viewer               LFM
-#   oxtail   log tailer + action taker     Qwen
+#   qnx-tui  framework smoke test          --model (default LFM)
+#   swatcat  viewer + --doc + --tui        LFM
+#   oxtail   tailer + --csv                Qwen
 #
 # `--app NAME` builds only that app (and skips the framework binary); `--model` overrides
 # the framework binary's model only — the apps keep their fixed models. Neither flag
@@ -16,7 +16,7 @@
 #
 # Cleans everything it generated last time, then:
 #   1. provisions the QNX-patched Zig std            -> libraries/zig-lib
-#   2. transpiles views/*.html + apps/*/*.html        -> interface/build/<name>/*.zig
+#   2. transpiles apps/<name>/views/*.html            -> interface/build/<name>/*.zig
 #   3. builds the Unicode tables OpenTUI needs       -> libraries/opentui/.../z_tables.zig
 #   4. compiles the Zig objects for aarch64-other     -> interface/build/obj
 #   5. qcc-links them inside the qnx-qsc container    -> interface/build/bin
@@ -133,18 +133,16 @@ rm -f "$ZLIB/.DS_Store"
 echo "   $(grep -c '^@@' "$ROOT/zig-qnx.patch") hunks applied"
 
 # ---------------------------------------------------------------------------
-step 3/8 "transpile the views -> interface/build/"
+step 3/8 "transpile the views -> interface/build/<app>/"
 zig build-exe -femit-bin="$B/transpile-ui" -Mroot="$ROOT/interface/app/transpiler.zig"
-# The framework's own reference views.
-"$B/transpile-ui" --out-dir "$B" --module dsl \
-  "$ROOT/interface/views/answer.html" "$ROOT/interface/views/tui.html"
-# Each app transpiles into its own directory (its own views.zig index).
+# Each app transpiles its own views/ into its build directory (its own views.zig index). The
+# framework host renders nothing (main.zig is a model smoke test), so it has no views.
 for n in "${APPS[@]}"; do
   mkdir -p "$B/$n"
-  "$B/transpile-ui" --out-dir "$B/$n" --module dsl "$ROOT"/apps/"$n"/*.html
+  "$B/transpile-ui" --out-dir "$B/$n" --module dsl "$ROOT"/apps/"$n"/views/*.html
 done
 rm -f "$B/transpile-ui" "$B/transpile-ui.o"
-ls -1 "$B"/*.zig "$B"/*/*.zig | sed 's|.*/interface/build/|   |'
+ls -1 "$B"/*/*.zig | sed 's|.*/interface/build/|   |'
 
 # ---------------------------------------------------------------------------
 step 4/8 "build OpenTUI's Unicode tables"
@@ -163,20 +161,10 @@ rm -f "$B/uucode_gen" "$B/uucode_gen.o"
 echo "   $(wc -c < "$U/src/z_tables.zig" | tr -d ' ') bytes"
 
 # ---------------------------------------------------------------------------
-# The OpenTUI + substrate module graph, shared by anything that renders.
-# `terminal` and `scene` are named modules (not root-relative siblings) so an app module
-# under apps/<name>/ — which cannot relative-import out of its own directory — can use them.
-#
-# OT_CORE is the minimum an app reaches: `dsl` + OpenTUI (+ its deps). Zig errors on a module
-# that is declared but never reached, so apps must NOT get the full OT below (they do not pull
-# in components/layout); `terminal`/`scene` go in SCENE_MODULES, appended where they are used.
-# `terminal` + `scene` are appended wherever a root reaches them (scene depends on `dsl`,
-# which is in OT_CORE/OT). They are kept out of OT_CORE because the render test does not use
-# them, and Zig rejects a module that is declared but never reached.
-SCENE_MODULES=(
-  -Mterminal="$ROOT/interface/app/terminal.zig"
-  --dep dsl --dep terminal -Mscene="$ROOT/interface/app/scene.zig"
-)
+# The OpenTUI + substrate module graph, split into fragments so each root declares exactly the
+# modules it reaches (Zig errors on a declared-but-unreached module). A module counts as "used"
+# once it is a declared dependency of a reachable module, so declaring `--dep theme` on
+# `session`/`interface` is what pulls `theme` in.
 OT_CORE=(
   --dep opentui -Mdsl="$ROOT/interface/app/dsl.zig"
   --dep build_options --dep ghostty_vt_options --dep context_abi_c --dep yoga --dep uucode --dep miniaudio \
@@ -193,22 +181,30 @@ OT_CORE=(
   --dep config.zig --dep storage.zig --dep build_config -Mtables="$U/src/z_tables.zig"
   --dep config.zig --dep storage.zig -Mbuild_config="$U/src/z_build_config.zig"
 )
-# OT adds the component/layout layer that the framework host and the render test need.
-OT=(
-  "${OT_CORE[@]}"
-  -Mspec="$ROOT/interface/layout/card_spec.zig"
-  -Mtheme="$ROOT/interface/theme/theme.zig"
-  --dep uucode -Mwidth="$ROOT/interface/library/width.zig"
-  --dep width -Mtable_format="$ROOT/interface/library/table_format.zig"
-  --dep dsl --dep spec --dep stream_status --dep width --dep table_format \
-    -Mcomponents="$ROOT/interface/components/all.zig"
-  -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig"
-  -Mdither_area_utils="$ROOT/interface/utils/dither_area_utils.zig"
-  --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_area_utils --dep theme \
-    -Minterface="$ROOT/interface/layout/all.zig"
-  -Mstream_status="$ROOT/interface/utils/stream_status.zig"
-  --dep stream_status -Mcli_status="$ROOT/interface/utils/cli_status.zig"
+# `terminal` + `scene` (scene depends on `dsl`, which OT_CORE declares).
+SCENE_MODULES=(
+  -Mterminal="$ROOT/interface/app/terminal.zig"
+  --dep dsl --dep terminal -Mscene="$ROOT/interface/app/scene.zig"
 )
+# The component/layout layer, as separate fragments each root can pick from.
+SPEC=( -Mspec="$ROOT/interface/layout/card_spec.zig" )
+THEME=( -Mtheme="$ROOT/interface/theme/theme.zig" )
+WIDTH=( --dep uucode -Mwidth="$ROOT/interface/library/width.zig" )
+TABLE=( --dep width -Mtable_format="$ROOT/interface/library/table_format.zig" )
+STREAM=( -Mstream_status="$ROOT/interface/utils/stream_status.zig" )
+COMPONENTS=( --dep dsl --dep spec --dep stream_status --dep width --dep table_format \
+  -Mcomponents="$ROOT/interface/components/all.zig" )
+# The interactive harness, shared with swatcat.
+SESSION_MODULE=( --dep dsl --dep views --dep theme --dep scene --dep terminal \
+  -Msession="$ROOT/interface/app/session.zig" )
+SPARK=( -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
+DITHER=( -Mdither_area_utils="$ROOT/interface/utils/dither_area_utils.zig" )
+IFACE=( --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_area_utils --dep theme \
+  -Minterface="$ROOT/interface/layout/all.zig" )
+CLI=( --dep stream_status -Mcli_status="$ROOT/interface/utils/cli_status.zig" )
+# Everything the render test reaches.
+OT=( "${OT_CORE[@]}" "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" \
+  "${COMPONENTS[@]}" "${STREAM[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" "${CLI[@]}" )
 
 zig_obj() { # zig_obj <root> <out.o> [extra zig args...]
   local root="$1" out="$2"; shift 2
@@ -220,37 +216,49 @@ zig_obj() { # zig_obj <root> <out.o> [extra zig args...]
 step 5/8 "compile the Zig objects"
 echo "   kernels: -mcpu=$MCPU (dotprod/i8mm/fullfp16 gate the GEMM paths)"
 
-# The framework's reference host (main.zig: --prompt/--csv/--doc/--tui).
+# The framework's smoke test (main.zig: model load + one generation; no OpenTUI).
 if [ "$BUILD_FRAMEWORK" = 1 ]; then
-  echo "   qnx-tui (framework reference, model $MODEL)"
+  echo "   qnx-tui (smoke test, model $MODEL)"
   zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_$ARCH.o" \
-    --dep elthur --dep build_opts --dep model --dep dsl --dep components --dep views --dep interface \
-    --dep spec --dep table_format --dep stream_status --dep cli_status --dep theme --dep width \
-    --dep scene --dep terminal \
+    --dep elthur --dep build_opts --dep model \
     -Mroot="$ROOT/interface/app/main.zig" \
     --dep build_opts -Melthur="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
-    -Mmodel="$B/model.zig" \
-    --dep dsl -Mviews="$B/views.zig" \
-    "${OT[@]}" "${SCENE_MODULES[@]}"
+    -Mmodel="$B/model.zig"
 fi
 
-# Each app: its own root, its own views, its own baked model.
+# Each app: its own root, its own views, its own baked model, and exactly the modules it reaches.
+#   swatcat: viewer + --doc (markdown/components) + --tui (the session harness)
+#   oxtail:  tailer + --csv (table_format)
 for n in "${APPS[@]}"; do
   am="$(app_model "$n")"
   read -r amname amfile amguest <<<"$(model_fields "$am")"
   write_model_zig "$B/$n/model.zig" "$amname" "$amfile" "$amguest"
   echo "   $n (self-contained app, model $am)"
+  case "$n" in
+    swatcat)
+      ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
+        --dep scene --dep terminal --dep session --dep components )
+      EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
+        "${COMPONENTS[@]}" "${SESSION_MODULE[@]}" ) ;;
+    oxtail)
+      ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
+        --dep scene --dep terminal --dep table_format )
+      EXTRA=( "${WIDTH[@]}" "${TABLE[@]}" ) ;;
+    *)
+      ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
+        --dep scene --dep terminal )
+      EXTRA=() ;;
+  esac
   zig_obj "$ROOT/apps/$n/$n.zig" "$B/obj/${n}_$ARCH.o" \
-    --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
-    --dep scene --dep terminal \
+    "${ROOT_DEPS[@]}" \
     -Mroot="$ROOT/apps/$n/$n.zig" \
     --dep build_opts -Melthur="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
     -Mmodel="$B/$n/model.zig" \
     --dep dsl -Mviews="$B/$n/views.zig" \
     --dep elthur -Mllms="$ROOT/interface/app/llms.zig" \
-    "${OT_CORE[@]}" "${SCENE_MODULES[@]}"
+    "${OT_CORE[@]}" "${SCENE_MODULES[@]}" "${EXTRA[@]}"
 done
 
 echo "   modules (theme, card_spec, stream_status — no OpenTUI)"
@@ -361,4 +369,4 @@ rm -rf "$B/obj" "$ZLIB" "$U/src/z_tables.zig"
 echo "   removed interface/build/obj, libraries/zig-lib, uucode tables"
 ls -l "$B/bin" | awk 'NR>1 {printf "   %8.1f KB  %s\n", $5/1024, $9}'
 echo
-echo "build: OK — ./scripts/run.sh oxtail | swatcat | --tui   (tests: ./tests/test.sh)"
+echo "build: OK — ./scripts/run.sh {oxtail|swatcat|qnx-tui} …   (tests: ./tests/test.sh)"

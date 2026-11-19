@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
 # qnx-tui run — deploy a QNX aarch64le binary and run it on the guest.
 #
-#   ./scripts/run.sh --prompt "Qnx-tui, hello how are you doing?"   # framework: model answer
-#   ./scripts/run.sh --csv  data.csv                               # framework: table
-#   ./scripts/run.sh --doc  README.rst                             # framework: markdown
-#   ./scripts/run.sh --tui                                         # framework: interaction harness
+#   ./scripts/run.sh [--prompt "TEXT"] [--stream] [--model PATH]   # qnx-tui smoke test
 #
-#   ./scripts/run.sh oxtail  [args...]    # oxtail app (built with Qwen)
-#   ./scripts/run.sh swatcat [args...]    # swatcat app (built with LFM)
+#   ./scripts/run.sh oxtail  [--csv FILE] [--prompt "TEXT"] [--stream]
+#   ./scripts/run.sh swatcat [FILE] [--doc FILE] [--tui] [--prompt "TEXT"] [--stream]
 #
-#   --model PATH   override the GGUF baked into the framework binary
-#   --stream       print tokens as the model produces them
+# The first token selects the binary (default: the framework smoke test). `--model` overrides
+# the framework binary's baked GGUF; the apps keep theirs. Local file arguments to an app
+# (`--csv FILE`, `--doc FILE`, a bare FILE) are copied to the guest automatically.
 #
-# The first token selects the binary (default: the framework host). It never builds: run
-# scripts/build.sh first. Every binary always executes on the guest; progress notes go to
-# stderr, the frame to stdout.
+# It never builds: run scripts/build.sh first. Every binary always executes on the guest;
+# progress notes go to stderr, the frame/tokens to stdout.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -50,32 +47,32 @@ REMOTE="/tmp/${TOOL}_aarch64le"
 STAMP="/tmp/.${TOOL}_id"
 
 # ---------------------------------------------------------------------------
-# flags (the framework host takes the render modes; apps take a free-form argv)
+# flags (the framework smoke test takes --prompt; apps take a free-form argv)
 # ---------------------------------------------------------------------------
 MODE=""
 VALUE=""
 MODEL=""
 STREAM=0
+PROMPT=""
 APP_ARGS=()
 if [ "$TOOL" = "qnx-tui" ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
-      --prompt|--csv|--doc)
-        MODE="${1#--}"
-        [ $# -ge 2 ] || die "$1 needs a value"
-        VALUE="$2"; shift 2 ;;
-      --tui)    MODE="tui"; shift ;;
-      --model)  MODEL="$2"; shift 2 ;;
+      --prompt)
+        [ $# -ge 2 ] || die "--prompt needs a value"
+        PROMPT="$2"; shift 2 ;;
+      --model)
+        [ $# -ge 2 ] || die "--model needs a value"
+        MODEL="$2"; shift 2 ;;
       --stream) STREAM=1; shift ;;
       -h|--help)
-        sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
         exit 0 ;;
       *) die "unknown flag: $1 (try --help)" ;;
     esac
   done
-  [ -n "$MODE" ] || die "pick one of --prompt, --csv, --doc, --tui (try --help)"
 else
-  # Apps: pass everything through to the binary verbatim.
+  # Apps: everything is passed through to the binary verbatim.
   APP_ARGS=("$@")
 fi
 [ -x "$BIN" ] || die "$BIN is missing — run scripts/build.sh first"
@@ -125,40 +122,37 @@ if [ -n "$MODEL" ]; then
     die "model not found: $MODEL_ARG (run scripts/download.sh $MODEL_NAME, or pass --model PATH)"
   fi
   OVERRIDE=1
-elif [ "$TOOL" = "qnx-tui" ]; then
-  step 2/5 "model"
-  note "$MODEL_NAME baked into $(basename "$BIN") — nothing to deploy"
 else
   step 2/5 "model"
-  note "$MODEL_NAME baked into $(basename "$BIN")"
+  note "$MODEL_NAME baked into $(basename "$BIN") — nothing to deploy"
 fi
 
 # ---------------------------------------------------------------------------
 step 3/5 "input"
 RUN_ARGS=()
 if [ "$TOOL" = "qnx-tui" ]; then
-  case "$MODE" in
-    prompt) RUN_ARGS=(--prompt "$VALUE"); note "prompt: $VALUE" ;;
-    csv|doc)
-      if [ -f "$VALUE" ]; then
-        note "copying $VALUE -> guest:/tmp/$(basename "$VALUE")"
-        scp "${SCP[@]}" "$VALUE" "$HOST:/tmp/" >/dev/null
-        RUN_ARGS=(--"$MODE" "/tmp/$(basename "$VALUE")")
-      elif guest_has "$VALUE"; then
-        note "$VALUE (already on the guest)"
-        RUN_ARGS=(--"$MODE" "$VALUE")
-      else
-        die "input not found: $VALUE"
-      fi ;;
-    tui) RUN_ARGS=(--tui); note "interaction harness: keys + clicks" ;;
-  esac
+  if [ -n "$PROMPT" ]; then
+    RUN_ARGS=(--prompt "$PROMPT")
+    note "prompt: $PROMPT"
+  else
+    note "smoke test (default prompt)"
+  fi
+  [ "$OVERRIDE" = 1 ] && RUN_ARGS+=(--model "$MODEL_ARG")
+  [ "$STREAM" = 1 ] && RUN_ARGS+=(--stream)
 else
+  # Apps: copy any local file argument to the guest (`--csv FILE`, `--doc FILE`, a bare FILE).
+  i=0
+  while [ "$i" -lt "${#APP_ARGS[@]}" ]; do
+    a="${APP_ARGS[$i]}"
+    if [ -f "$a" ]; then
+      note "copying $a -> guest:/tmp/$(basename "$a")"
+      scp "${SCP[@]}" "$a" "$HOST:/tmp/" >/dev/null
+      APP_ARGS[$i]="/tmp/$(basename "$a")"
+    fi
+    i=$(( i + 1 ))
+  done
   note "$TOOL ${APP_ARGS[*]:-}"
-fi
-[ "$OVERRIDE" = 1 ] && RUN_ARGS+=(--model "$MODEL_ARG")
-[ "$TOOL" = "qnx-tui" ] && [ "$STREAM" = 1 ] && RUN_ARGS+=(--stream)
-if [ "$TOOL" != "qnx-tui" ] && [ "${#APP_ARGS[@]}" -gt 0 ]; then
-  RUN_ARGS+=("${APP_ARGS[@]}")
+  if [ "${#APP_ARGS[@]}" -gt 0 ]; then RUN_ARGS+=("${APP_ARGS[@]}"); fi
 fi
 
 # ---------------------------------------------------------------------------
