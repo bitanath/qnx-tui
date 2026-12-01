@@ -6,9 +6,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODELS=(
   "LFM|LFM3-1.7B-Q5_K_M.gguf|1258663200|https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q5_K_M.gguf"
   "Qwen|Qwen3.5-4B-Q5_K_M.gguf|3143656608|https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q5_K_M.gguf"
+  "GLiDE|GLiDE-0.8B-Q5_K_M.gguf|578522304|https://huggingface.co/justacoderwhocodes/GLiDE-0.8B-GGUF/resolve/main/GLiDE-0.8B-Q5_K_M.gguf"
+  "KnowLine|KnowLine-4B-Gen5.5.Q5_K_M.gguf|3161426336|https://huggingface.co/justacoderwhocodes/KnowLine-4B-Gen5.5-GGUF/resolve/main/KnowLine-4B-Gen5.5.Q5_K_M.gguf"
 )
 
-usage() { printf 'usage: %s [LFM|Qwen]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s [LFM|Qwen|GLiDE|KnowLine]\n' "$0" >&2; exit 2; }
 
 WANT="${1:-}"
 [ $# -le 1 ] || usage
@@ -16,7 +18,9 @@ if [ -n "$WANT" ]; then
   case "$(printf '%s' "$WANT" | tr '[:lower:]' '[:upper:]')" in
     LFM) WANT="LFM" ;;
     QWEN) WANT="Qwen" ;;
-    *) printf 'error: takes LFM or Qwen (got %s)\n' "$WANT" >&2; usage ;;
+    GLIDE) WANT="GLiDE" ;;
+    KNOWLINE) WANT="KnowLine" ;;
+    *) printf 'error: takes LFM, Qwen, GLiDE or KnowLine (got %s)\n' "$WANT" >&2; usage ;;
   esac
 fi
 

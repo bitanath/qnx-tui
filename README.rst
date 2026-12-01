@@ -13,10 +13,12 @@ App          What it is                                          Model
 ===========  ==================================================  =======
 ``swatcat``  file viewer (+ ``--doc``, ``--tui``) (stub)          LFM
 ``oxtail``   log tailer + action taker (``--csv``) (stub)        Qwen
+``decide``   structured decision, JSON request / response         GLiDE
 ===========  ==================================================  =======
 
-Both apps are **stubs**: the shell, the render modes and the baked model all work; the real
-behaviour is left as ``TODO`` in ``apps/<name>/<name>.zig``.
+The apps are **stubs**: the shell, the render modes and the baked model all work; the real
+behaviour is left as ``TODO`` in ``apps/<name>/<name>.zig``. ``decide`` is headless: it reads a
+JSON request and writes JSON probabilities (GLiDE by default, KnowLine via ``--model``).
 
 ``qnx-tui`` itself is just a smoke test: it loads the baked model, runs one generation and
 exits. All the product functionality lives in the apps.
@@ -40,6 +42,9 @@ Run
    ./scripts/run.sh swatcat --doc file.md   # swatcat: markdown document
    ./scripts/run.sh swatcat --tui           # swatcat: interaction harness (keys + clicks)
    cat file | ./scripts/run.sh swatcat      # swatcat: show a pipe
+
+   echo '{"state":"…","questions":{"q":{"type":"choice","criteria":{…}}}}' \
+     | ./scripts/run.sh decide             # decide: JSON in -> JSON probs
 
    # Input: a file, `-` (stdin), `-- CMD ...`, or a pipe. Output: an ANSI frame on a
    # terminal, plain text when piped.

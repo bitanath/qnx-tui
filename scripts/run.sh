@@ -19,7 +19,7 @@ sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
 TOOL="qnx-tui"
 case "${1:-}" in
-  qnx-tui|oxtail|swatcat) TOOL="$1"; shift ;;
+  qnx-tui|oxtail|swatcat|decide) TOOL="$1"; shift ;;
 esac
 BIN="$ROOT/interface/build/bin/${TOOL}_aarch64le"
 MODEL_ZIG="$ROOT/interface/build/model.zig"
@@ -51,6 +51,7 @@ qnx-tui run — deploy a QNX aarch64le binary and run it on the guest.
 
   ./scripts/run.sh oxtail  [--csv FILE] [--prompt "TEXT"] [--stream]
   ./scripts/run.sh swatcat [FILE] [--doc FILE] [--tui] [--prompt "TEXT"] [--stream]
+  ./scripts/run.sh decide  [FILE]          # decision JSON in -> JSON out
 
 The first token selects the binary (default: the framework smoke test). `--model` overrides
 the framework binary's baked GGUF; the apps keep theirs. Local file arguments to an app
@@ -85,28 +86,19 @@ note "$(printf '%s' "$uname_out" | cut -c1-60)"
 
 if [ -n "$MODEL" ]; then
   step 2/5 "model override"
-  HOST_FILE=$(sed -n 's/^pub const host_file = "\(.*\)";$/\1/p' "$MODEL_ZIG")
-  GUEST_PATH=$(sed -n 's/^pub const guest_path = "\(.*\)";$/\1/p' "$MODEL_ZIG")
   MODEL_ARG="$MODEL"
-  if [ "$MODEL_ARG" = "$HOST_FILE" ] || [ "$MODEL_ARG" = "$GUEST_PATH" ]; then
-    if ! guest_has "$GUEST_PATH" && [ ! -f "$ROOT/$HOST_FILE" ]; then
-      die "no model: run scripts/download.sh $MODEL_NAME (or pass --model PATH)"
-    fi
-  fi
   if guest_has "$MODEL_ARG"; then
     note "$MODEL_ARG (already on the guest)"
   elif [ -f "$MODEL_ARG" ]; then
-    size=$(du -h "$MODEL_ARG" | cut -f1)
-    note "copying $MODEL_ARG ($size) -> guest:$GUEST_PATH"
-    scp "${SCP[@]}" "$MODEL_ARG" "$HOST:$GUEST_PATH" >/dev/null
-    MODEL_ARG="$GUEST_PATH"
-  elif [ -f "$ROOT/$MODEL_ARG" ]; then
-    size=$(du -h "$ROOT/$MODEL_ARG" | cut -f1)
-    note "copying $ROOT/$MODEL_ARG ($size) -> guest:$GUEST_PATH"
-    scp "${SCP[@]}" "$ROOT/$MODEL_ARG" "$HOST:$GUEST_PATH" >/dev/null
-    MODEL_ARG="$GUEST_PATH"
+    MODEL_ARG="/tmp/$(basename "$MODEL")"
+    note "copying $MODEL ($(du -h "$MODEL" | cut -f1)) -> guest:$MODEL_ARG"
+    scp "${SCP[@]}" "$MODEL" "$HOST:$MODEL_ARG" >/dev/null
+  elif [ -f "$ROOT/$MODEL" ]; then
+    MODEL_ARG="/tmp/$(basename "$MODEL")"
+    note "copying $ROOT/$MODEL ($(du -h "$ROOT/$MODEL" | cut -f1)) -> guest:$MODEL_ARG"
+    scp "${SCP[@]}" "$ROOT/$MODEL" "$HOST:$MODEL_ARG" >/dev/null
   else
-    die "model not found: $MODEL_ARG (run scripts/download.sh $MODEL_NAME, or pass --model PATH)"
+    die "model not found: $MODEL (run scripts/download.sh $MODEL_NAME, or pass --model PATH)"
   fi
   OVERRIDE=1
 else
@@ -163,10 +155,6 @@ fi
 if [ "$up_to_date" = 1 ]; then
   note "up to date on the guest"
 else
-  if [ "$OVERRIDE" = 0 ] && { guest_has /tmp/lfm3.gguf || guest_has /tmp/qwen.gguf; }; then
-    note "removing the guest's now-obsolete model copies"
-    guest 'rm -f /tmp/lfm3.gguf /tmp/qwen.gguf'
-  fi
   note "copying ($(du -h "$BIN" | cut -f1))"
   scp "${SCP[@]}" "$BIN" "$HOST:$REMOTE" >/dev/null
   note "done"

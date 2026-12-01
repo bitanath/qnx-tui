@@ -259,11 +259,7 @@ pub fn transformerPrefillQwen35(ctx: *c.Context, all_tokens: []const i32, start_
                 c.emitCapture(.k, @intCast(l), start_pos + b, k_outs[b]);
                 c.emitCapture(.v, @intCast(l), start_pos + b, v_outs[b]);
             }
-            if (config.decision_noncausal) {
-                prefillAttentionFull(ctx, qs[0..batch_size], attn_outs[0..batch_size], key_cache, value_cache, l_off, head_seq_bytes, head_bytes, s.n_heads, kv_mul, head_size, 0, start_pos, batch_size);
-            } else {
-                prefillAttention(ctx, qs[0..batch_size], attn_outs[0..batch_size], key_cache, value_cache, l_off, head_seq_bytes, head_bytes, s.n_heads, kv_mul, head_size, 0, start_pos, batch_size);
-            }
+            prefillAttention(ctx, qs[0..batch_size], attn_outs[0..batch_size], key_cache, value_cache, l_off, head_seq_bytes, head_bytes, s.n_heads, kv_mul, head_size, 0, start_pos, batch_size);
             for (0..batch_size) |b| {
                 const attn_out = xb_outs[b];
                 const q_full = qfull_outs[b];

@@ -3,20 +3,23 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-usage() { printf 'usage: %s [--app oxtail|swatcat] [--model LFM|Qwen]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s [--app oxtail|swatcat|decide] [--model LFM|Qwen] [--clean]\n' "$0" >&2; exit 2; }
 
-APP_NAMES=(oxtail swatcat)
-app_model() { case "$1" in oxtail) printf 'Qwen' ;; swatcat) printf 'LFM' ;; *) printf 'LFM' ;; esac; }
+APP_NAMES=(oxtail swatcat decide)
+app_model() { case "$1" in oxtail) printf 'Qwen' ;; swatcat) printf 'LFM' ;; decide) printf 'GLiDE' ;; *) printf 'LFM' ;; esac; }
 
 model_fields() {
   case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
-    LFM)  printf 'LFM LFM3-1.7B-Q5_K_M.gguf /tmp/lfm3.gguf' ;;
-    QWEN) printf 'Qwen Qwen3.5-4B-Q5_K_M.gguf /tmp/qwen.gguf' ;;
+    LFM)      printf 'LFM LFM3-1.7B-Q5_K_M.gguf' ;;
+    QWEN)     printf 'Qwen Qwen3.5-4B-Q5_K_M.gguf' ;;
+    GLIDE)    printf 'GLiDE GLiDE-0.8B-Q5_K_M.gguf' ;;
+    KNOWLINE) printf 'KnowLine KnowLine-4B-Gen5.5.Q5_K_M.gguf' ;;
     *) return 1 ;;
   esac
 }
 
 BUILD_FRAMEWORK=1
+CLEAN=0
 APPS=()
 MODEL="LFM"
 while [ $# -gt 0 ]; do
@@ -27,11 +30,12 @@ while [ $# -gt 0 ]; do
     --model)
       [ $# -ge 2 ] || usage
       MODEL="$2"; shift 2 ;;
+    --clean) CLEAN=1; shift ;;
     -h|--help)
       cat <<'USAGE'
 qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
 
-  ./scripts/build.sh [--app oxtail|swatcat] [--model LFM|Qwen]
+  ./scripts/build.sh [--app oxtail|swatcat|decide] [--model LFM|Qwen] [--clean]
 
 Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (oxtail,
 swatcat). Each gets its OWN GGUF **baked into the executable**:
@@ -39,6 +43,7 @@ swatcat). Each gets its OWN GGUF **baked into the executable**:
   qnx-tui  framework smoke test          --model (default LFM)
   swatcat  viewer + --doc + --tui        LFM
   oxtail   tailer + --csv                Qwen
+  decide   decision (JSON in/out)        GLiDE
 
 `--app NAME` builds only that app (and skips the framework binary); `--model` overrides
 the framework binary's model only — the apps keep their fixed models. Neither flag
@@ -54,6 +59,9 @@ Cleans everything it generated last time, then:
   7. removes what only the build needed
 
 Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final link.
+
+`--clean` removes the generated artifacts (interface/build except model.zig, libraries/zig-lib,
+the uucode tables) and exits.
 USAGE
       exit 0 ;;
     *) usage ;;
@@ -68,7 +76,7 @@ case "$(printf '%s' "$MODEL" | tr '[:lower:]' '[:upper:]')" in
   LFM) MODEL="LFM" ;; QWEN) MODEL="Qwen" ;;
   *) printf 'error: --model takes LFM or Qwen (got %s)\n' "$MODEL" >&2; usage ;;
 esac
-read -r MODEL_NAME MODEL_FILE MODEL_GUEST <<<"$(model_fields "$MODEL")"
+read -r MODEL_NAME MODEL_FILE <<<"$(model_fields "$MODEL")"
 
 N="$ROOT/libraries/opentui/packages/native"
 U="$N/zig-deps/uucode-opentui"
@@ -89,10 +97,18 @@ hostpath() { printf '%s' "$1" | sed -E 's|^/Users/|/home/|'; }
 write_model_zig() {
   cat > "$1" <<EOF
 pub const name = "$2";
-pub const host_file = "$3";
-pub const guest_path = "$4";
 EOF
 }
+
+if [ "$CLEAN" = 1 ]; then
+  echo "clean: removing generated build artifacts (keeping $B/model.zig)"
+  if [ -d "$B" ]; then
+    find "$B" -mindepth 1 -maxdepth 1 ! -name model.zig -exec rm -rf {} +
+  fi
+  rm -rf "$ZLIB" "$U/src/z_tables.zig"
+  echo "   removed: interface/build (except model.zig), libraries/zig-lib, uucode tables"
+  exit 0
+fi
 
 step 1/8 "clean: removing whatever a previous build generated"
 rm -rf "$B/obj" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
@@ -100,8 +116,8 @@ for n in "${APP_NAMES[@]}"; do rm -rf "$B/$n"; done
 mkdir -p "$B" "$B/obj" "$B/bin"
 echo "   cleared objects, generated views, libraries/zig-lib, uucode tables (bin/ kept)"
 
-write_model_zig "$B/model.zig" "$MODEL_NAME" "$MODEL_FILE" "$MODEL_GUEST"
-echo "   framework model: $MODEL_NAME ($MODEL_FILE -> $MODEL_GUEST)"
+write_model_zig "$B/model.zig" "$MODEL_NAME"
+echo "   framework model: $MODEL_NAME ($MODEL_FILE)"
 for n in "${APPS[@]}"; do
   echo "   app $n model: $(app_model "$n")"
 done
@@ -121,10 +137,11 @@ step 3/8 "transpile the views -> interface/build/<app>/"
 zig build-exe -femit-bin="$B/transpile-ui" -Mroot="$ROOT/interface/app/transpiler.zig"
 for n in "${APPS[@]}"; do
   mkdir -p "$B/$n"
+  [ -d "$ROOT/apps/$n/views" ] || continue
   "$B/transpile-ui" --out-dir "$B/$n" --module dsl "$ROOT"/apps/"$n"/views/*.html
 done
 rm -f "$B/transpile-ui" "$B/transpile-ui.o"
-ls -1 "$B"/*/*.zig | sed 's|.*/interface/build/|   |'
+ls -1 "$B"/*/*.zig 2>/dev/null | sed 's|.*/interface/build/|   |' || true
 
 step 4/8 "build OpenTUI's Unicode tables"
 zig build-exe -fllvm \
@@ -199,33 +216,42 @@ fi
 
 for n in "${APPS[@]}"; do
   am="$(app_model "$n")"
-  read -r amname amfile amguest <<<"$(model_fields "$am")"
-  write_model_zig "$B/$n/model.zig" "$amname" "$amfile" "$amguest"
+  read -r amname amfile <<<"$(model_fields "$am")"
+  write_model_zig "$B/$n/model.zig" "$amname"
   echo "   $n (self-contained app, model $am)"
   case "$n" in
     swatcat)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep session --dep components --dep kits )
+      MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
       EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
         "${COMPONENTS[@]}" "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
     oxtail)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep table_format --dep kits )
+      MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
       EXTRA=( "${WIDTH[@]}" "${TABLE[@]}" "${KITS[@]}" ) ;;
+    decide)
+      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep kits )
+      MORE=( -Mterminal="$ROOT/interface/app/terminal.zig" )
+      EXTRA=( "${KITS[@]}" ) ;;
     *)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep kits )
+      MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
       EXTRA=( "${KITS[@]}" ) ;;
   esac
+  VARG=()
+  if [ -f "$B/$n/views.zig" ]; then VARG=( --dep dsl -Mviews="$B/$n/views.zig" ); fi
   zig_obj "$ROOT/apps/$n/$n.zig" "$B/obj/${n}_$ARCH.o" \
     "${ROOT_DEPS[@]}" \
     -Mroot="$ROOT/apps/$n/$n.zig" \
     --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
     -Mmodel="$B/$n/model.zig" \
-    --dep dsl -Mviews="$B/$n/views.zig" \
+    ${VARG[@]+"${VARG[@]}"} \
     --dep agents -Mllms="$ROOT/interface/app/llms.zig" \
-    "${OT_CORE[@]}" "${SCENE_MODULES[@]}" "${EXTRA[@]}"
+    "${MORE[@]}" "${EXTRA[@]}"
 done
 
 echo "   modules (theme, card_spec, stream_status — no OpenTUI)"
@@ -325,7 +351,7 @@ PY
 
 [ "$BUILD_FRAMEWORK" = 1 ] && bake qnx-tui "$MODEL_FILE"
 for n in "${APPS[@]}"; do
-  read -r _ amfile _ <<<"$(model_fields "$(app_model "$n")")"
+  read -r _ amfile <<<"$(model_fields "$(app_model "$n")")"
   bake "$n" "$amfile"
 done
 

@@ -5,39 +5,35 @@ const dequant = @import("dequant.zig");
 const hyper = @import("accelerator.zig");
 const build_opts = @import("build_opts");
 
-const q8_0RowDotF32 = dequant.q8_0RowDotF32;
+const byteRowDotF32 = dequant.byteRowDotF32;
 
 pub const fp16ToFp32 = dequant.fp16ToFp32;
 pub const bf16ToFp32 = dequant.bf16ToFp32;
 
-pub const deqRowQ4_K = dequant.deqRowQ4_K;
-pub const deqRowQ5_K = dequant.deqRowQ5_K;
-pub const deqRowQ6_K = dequant.deqRowQ6_K;
+pub const deqRowNibble = dequant.deqRowNibble;
+pub const deqRowWord = dequant.deqRowWord;
 pub const getDeqRowFunc = dequant.getDeqRowFunc;
 
-pub const accumQ8_0Cache = dequant.accumQ8_0Cache;
-pub const dotQ8_0_Q8_0Cache = dequant.dotQ8_0_Q8_0Cache;
-pub const quantizeToQ8_0Cache = dequant.quantizeToQ8_0Cache;
+pub const accumByteCache = dequant.accumByteCache;
+pub const dotByteByteCache = dequant.dotByteByteCache;
+pub const quantToByteCache = dequant.quantToByteCache;
 
 pub const fp32ToFp16 = dequant.fp32ToFp16;
 pub const dequantizeBF16 = dequant.dequantizeBF16;
 pub const dequantizeF16 = dequant.dequantizeF16;
 pub const dequantizeF32 = dequant.dequantizeF32;
 
-pub const dequantizeQ4_K = dequant.dequantizeQ4_K;
-pub const dequantizeQ4_0 = dequant.dequantizeQ4_0;
-pub const dequantizeQ4_1 = dequant.dequantizeQ4_1;
 
-pub const dequantizeQ5_K = dequant.dequantizeQ5_K;
+pub const dequantizeNibble = dequant.dequantizeNibble;
 
-pub const dequantizeQ6_K = dequant.dequantizeQ6_K;
-pub const dequantizeQ8_0 = dequant.dequantizeQ8_0;
+pub const dequantizeWord = dequant.dequantizeWord;
+pub const dequantizeByte = dequant.dequantizeByte;
 
 pub const dequantizeRow = dequant.dequantizeRow;
 
 pub fn isSupportedType(t: c.GGML_TYPE) bool {
     return switch (t) {
-        .F32, .F16, .BF16, .Q4_0, .Q4_1, .Q5_0, .Q5_1, .Q8_0, .Q2_K, .Q3_K, .Q4_K, .Q5_K, .Q6_K, .IQ4_NL => true,
+        .F32, .F16, .BF16, .Byte, .Nibble, .Word => true,
         else => false,
     };
 }
@@ -47,17 +43,9 @@ pub fn getBlockSize(t: c.GGML_TYPE) usize {
         .F32 => 1,
         .F16 => 1,
         .BF16 => 1,
-        .Q4_0 => c.QK4_0,
-        .Q4_1 => c.QK4_1,
-        .Q5_0 => c.QK5_0,
-        .Q5_1 => c.QK5_1,
-        .Q8_0 => c.QK8_0,
-        .Q2_K => c.QK_K,
-        .Q3_K => c.QK_K,
-        .Q4_K => c.QK_K,
-        .Q5_K => c.QK_K,
-        .Q6_K => c.QK_K,
-        .IQ4_NL => c.QK4_NL,
+        .Byte => c.QK8_0,
+        .Nibble => c.QK_K,
+        .Word => c.QK_K,
         else => 1,
     };
 }
@@ -67,17 +55,9 @@ pub fn getTypeSize(t: c.GGML_TYPE) usize {
         .F32 => 4,
         .F16 => 2,
         .BF16 => 2,
-        .Q4_0 => 2 + c.QK4_0 / 2,
-        .Q4_1 => 2 + 2 + c.QK4_1 / 2,
-        .Q5_0 => 2 + 4 + c.QK5_0 / 2,
-        .Q5_1 => 2 + 2 + 4 + c.QK5_1 / 2,
-        .Q8_0 => 2 + c.QK8_0,
-        .Q2_K => c.QK_K / 16 + c.QK_K / 4 + 2 + 2,
-        .Q3_K => c.QK_K / 8 + c.QK_K / 4 + 12 + 2,
-        .Q4_K => 2 + 2 + 12 + c.QK_K / 2,
-        .Q5_K => 2 + 2 + 12 + c.QK_K / 8 + c.QK_K / 2,
-        .Q6_K => c.QK_K / 2 + c.QK_K / 4 + c.QK_K / 16 + 2,
-        .IQ4_NL => 2 + c.QK4_NL / 2,
+        .Byte => 2 + c.QK8_0,
+        .Nibble => 2 + 2 + 12 + c.QK_K / 8 + c.QK_K / 2,
+        .Word => c.QK_K / 2 + c.QK_K / 4 + c.QK_K / 16 + 2,
         else => 0,
     };
 }
@@ -97,11 +77,11 @@ const Q8Task = struct {
     row_size: usize,
 
     fn work(t: *Q8Task, _: usize, start: usize, end: usize) void {
-        matmulQ8_0Range(t.out, t.x, t.u8d, t.i8d, start, end, t.cols, t.row_size);
+        matmulByteRange(t.out, t.x, t.u8d, t.i8d, start, end, t.cols, t.row_size);
     } //TODO: threaded Q8 dot product
 };
 
-fn matmulQ8_0Range(out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, start: usize, end: usize, cols: usize, row_size: usize) void {
+fn matmulByteRange(out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, start: usize, end: usize, cols: usize, row_size: usize) void {
     const nb = cols >> 5;
     const rs2 = row_size + row_size;
     const rs3 = rs2 + row_size;
@@ -178,10 +158,10 @@ fn matmulQ8_0Range(out: []f32, x: []const f32, local_u8: []const u8, local_i8: [
     }
 }
 
-pub fn matmulQ8_0Local(out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
+pub fn matmulByteLocal(out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
     var task = Q8Task{ .out = out, .x = x, .u8d = local_u8, .i8d = local_i8, .cols = cols, .row_size = row_size };
     if (hyper.run(Q8Task, rows, Q8Task.work, &task)) return;
-    matmulQ8_0Range(out, x, local_u8, local_i8, 0, rows, cols, row_size);
+    matmulByteRange(out, x, local_u8, local_i8, 0, rows, cols, row_size);
 }
 
 const BatchExactQ8Task = struct {
@@ -198,13 +178,13 @@ const BatchExactQ8Task = struct {
         for (start..end) |r| {
             const ro = r * t.row_size;
             for (0..t.batch_size) |b| {
-                t.outs[b][r] = q8_0RowDotF32(t.u8d, t.i8d, t.xs[b], ro, t.cols);
+                t.outs[b][r] = byteRowDotF32(t.u8d, t.i8d, t.xs[b], ro, t.cols);
             }
         }
     }
 };
 
-fn matmulQ8_0BatchExact(ctx: *c.Context, outs: []const []f32, xs: []const []const f32, qw: c.QuantizedTensor, batch_size: usize) bool {
+fn matmulByteBatchExact(ctx: *c.Context, outs: []const []f32, xs: []const []const f32, qw: c.QuantizedTensor, batch_size: usize) bool {
     const u8d = qw.local_u8 orelse return false;
     const i8d = qw.local_i8 orelse return false;
     var task = BatchExactQ8Task{ .outs = outs, .xs = xs, .u8d = u8d, .i8d = i8d, .cols = qw.cols, .rows = qw.rows, .row_size = qw.row_size, .batch_size = batch_size };
@@ -218,8 +198,8 @@ fn matmulQuantizedBatchExactInner(ctx: *c.Context, outs: []const []f32, xs: []co
     if (qw.local_u8 != null) {
         if (matmulKIntBatchExact(ctx, outs, xs, qw, batch_size)) return;
     }
-    if (qw.quant_type == .Q8_0 and qw.local_u8 != null) {
-        if (matmulQ8_0BatchExact(ctx, outs, xs, qw, batch_size)) return;
+    if (qw.quant_type == .Byte and qw.local_u8 != null) {
+        if (matmulByteBatchExact(ctx, outs, xs, qw, batch_size)) return;
     }
     for (0..batch_size) |b| matmulQuantized(ctx, outs[b], xs[b], qw);
 }
@@ -240,18 +220,12 @@ pub fn matmulQuantized(ctx: *c.Context, out: []f32, x: []const f32, qw: c.Quanti
     const cols = qw.cols;
     const base_offset = qw.data_offset;
     const row_size = qw.row_size;
-    if (qw.quant_type == .Q8_0) {
-        matmulQ8_0Local(out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
-    } else if (qw.quant_type == .Q6_K) {
-        matmulQ6_KInt(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
-    } else if (qw.quant_type == .Q5_K) {
-        matmulQ5_KInt(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
-    } else if (qw.quant_type == .Q4_K) {
-        matmulQ4_KInt(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
-    } else if (qw.quant_type == .Q4_1) {
-        matmulQ4_1Int(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size, base_offset);
-    } else if (qw.quant_type == .Q4_0) {
-        matmulQ4_0Int(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size, base_offset);
+    if (qw.quant_type == .Byte) {
+        matmulByteLocal(out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
+    } else if (qw.quant_type == .Word) {
+        matmulWordInt(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
+    } else if (qw.quant_type == .Nibble) {
+        matmulNibbleInt(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
     } else if (qw.deq_row_func) |deq_func| {
         matmulKQuantLocal(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size, deq_func);
     } else switch (qw.quant_type) {
@@ -262,17 +236,12 @@ pub fn matmulQuantized(ctx: *c.Context, out: []f32, x: []const f32, qw: c.Quanti
     }
 }
 
-const q8_0RowDotInt = dequant.q8_0RowDotInt;
-const q4_0RowDotInt = dequant.q4_0RowDotInt;
-const q4_1RowDotInt = dequant.q4_1RowDotInt;
-const q4kRowDotInt = dequant.q4kRowDotInt;
-const q5kRowDotInt = dequant.q5kRowDotInt;
-const q6kRowDotInt = dequant.q6kRowDotInt;
-const q5kRowDotIntBatch = dequant.q5kRowDotIntBatch;
-const q6kRowDotIntBatch = dequant.q6kRowDotIntBatch;
+const byteRowDotInt = dequant.byteRowDotInt;
+const nibbleRowDotInt = dequant.nibbleRowDotInt;
+const wordRowDotInt = dequant.wordRowDotInt;
+const nibbleRowDotIntBatch = dequant.nibbleRowDotIntBatch;
+const wordRowDotIntBatch = dequant.wordRowDotIntBatch;
 
-const deqRowQ2_K = dequant.deqRowQ2_K;
-const deqRowQ3_K = dequant.deqRowQ3_K;
 
 fn fillQ8K(q8: []u8, q8i8: []i8, dx: ?[]f32, xsum: []f32, xsi: ?[]i32, x: []const f32, cols: usize) void {
     const nb = cols >> 8;
@@ -360,27 +329,15 @@ fn matmulKInt(comptime dot_fn: KIntDotFn, comptime f32_fn: ?VecDotFallback, ctx:
     for (0..rows) |i| out[i] = dot_fn(local_u8, i * row_size, x_q8, x_q8i8, xs, cols);
 }
 
-pub fn matmulQ4_KInt(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
-    matmulKInt(q4kRowDotInt, null, ctx, out, x, local_u8, local_i8, rows, cols, row_size, 0, deqRowQ4_K);
+pub fn matmulNibbleInt(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
+    matmulKInt(nibbleRowDotInt, null, ctx, out, x, local_u8, local_i8, rows, cols, row_size, 0, deqRowNibble);
 }
 
-pub fn matmulQ5_KInt(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
-    matmulKInt(q5kRowDotInt, null, ctx, out, x, local_u8, local_i8, rows, cols, row_size, 0, deqRowQ5_K);
-}
-
-pub fn matmulQ6_KInt(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
-    matmulKInt(q6kRowDotInt, null, ctx, out, x, local_u8, local_i8, rows, cols, row_size, 0, deqRowQ6_K);
+pub fn matmulWordInt(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize) void {
+    matmulKInt(wordRowDotInt, null, ctx, out, x, local_u8, local_i8, rows, cols, row_size, 0, deqRowWord);
 }
 
 // HACK : Note the k quant kernels are not tested here, maybe they work maybe not idk haha
-
-pub fn matmulQ4_0Int(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize, base_offset: usize) void {
-    matmulKInt(q4_0RowDotInt, dequant.vecDotQ4_0SIMD, ctx, out, x, local_u8, local_i8, rows, cols, row_size, base_offset, null);
-}
-
-pub fn matmulQ4_1Int(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize, base_offset: usize) void {
-    matmulKInt(q4_1RowDotInt, dequant.vecDotQ4_1SIMD, ctx, out, x, local_u8, local_i8, rows, cols, row_size, base_offset, null);
-}
 
 // HACK : End untested block
 
@@ -415,20 +372,18 @@ const FusedKIntTask = struct {
 
 fn kIntDotFor(t: c.GGML_TYPE) ?KIntDotFn {
     return switch (t) {
-        .Q8_0 => q8_0RowDotInt,
-        .Q4_K => q4kRowDotInt,
-        .Q5_K => q5kRowDotInt,
-        .Q6_K => q6kRowDotInt,
+        .Byte => byteRowDotInt,
+        .Nibble => nibbleRowDotInt,
+        .Word => wordRowDotInt,
         else => null,
     };
 }
 
 fn kIntBatchDotFor(t: c.GGML_TYPE) ?KBatchDotFn {
     return switch (t) {
-        .Q5_K => q5kRowDotIntBatch,
-        .Q6_K => q6kRowDotIntBatch,
-        .Q4_K => null,
-        .Q8_0 => null,
+        .Nibble => nibbleRowDotIntBatch,
+        .Word => wordRowDotIntBatch,
+        .Byte => null,
         else => null,
     };
 }
@@ -448,10 +403,9 @@ pub fn kernelSelfcheck() i32 {
 
 fn kTypeFor(t: c.GGML_TYPE) ?KType {
     return switch (t) {
-        .Q8_0 => .q8_0,
-        .Q4_K => .q4,
-        .Q5_K => .q5,
-        .Q6_K => .q6,
+        .Byte => .byte,
+        .Nibble => .nibble,
+        .Word => .word,
         else => null,
     };
 }
@@ -776,7 +730,7 @@ inline fn byteOf(word: u32, comptime i: usize) i32 {
     return @intCast((word >> (8 * i)) & 0xff);
 }
 
-inline fn q5Words(w: []const u8, off: usize) [4]u32 {
+inline fn nibbleWords(w: []const u8, off: usize) [4]u32 {
     const w0 = rd32(w, off);
     const w1 = rd32(w, off + 4);
     const w2 = rd32(w, off + 8);
@@ -788,7 +742,7 @@ inline fn q5Words(w: []const u8, off: usize) [4]u32 {
     };
 }
 
-inline fn q6Unpack(comptime grp: usize, qa: V16u, qb: V16u, qh: V16u) V16u {
+inline fn wordUnpack(comptime grp: usize, qa: V16u, qb: V16u, qh: V16u) V16u {
     const lo_mask: V16u = @splat(0x0f);
     const mask3: V16u = @splat(3);
     const sh2: V16u = @splat(2);
@@ -802,7 +756,7 @@ inline fn q6Unpack(comptime grp: usize, qa: V16u, qb: V16u, qh: V16u) V16u {
     };
 }
 
-inline fn q5High(comptime bitpos: usize, qh: V16u) V16u {
+inline fn nibbleHigh(comptime bitpos: usize, qh: V16u) V16u {
     const sh: @Vector(16, u3) = @splat(@as(u3, @intCast(if (bitpos < 4) 4 - bitpos else bitpos - 4)));
     const m: V16u = @splat(0x10);
     return if (bitpos < 4) (qh << sh) & m else (qh >> sh) & m;
@@ -874,7 +828,7 @@ inline fn transpose4Int(comptime signed: bool, b: [4]V16u) [16]V4i {
     return out;
 }
 
-fn q5Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
+fn nibbleDot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
     const lo4: V16u = @splat(0x0f);
     const sh4: V16u = @splat(4);
     var sum: V4f = @splat(0.0);
@@ -889,7 +843,7 @@ fn q5Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             bo[r] = r0 + r * rs + bi * 176;
             d[r] = fp16ToFp32(w[bo[r]] | (@as(u16, w[bo[r] + 1]) << 8));
             m[r] = fp16ToFp32(w[bo[r] + 2] | (@as(u16, w[bo[r] + 3]) << 8));
-            sb[r] = @bitCast(q5Words(w, bo[r] + 4));
+            sb[r] = @bitCast(nibbleWords(w, bo[r] + 4));
             qh0[r] = w[bo[r] + 16 ..][0..16].*;
             qh1[r] = w[bo[r] + 32 ..][0..16].*;
         }
@@ -908,8 +862,8 @@ fn q5Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
                 const qb1: V16u = w[bo[r] + 64 + 32 * ci ..][0..16].*;
                 const n0 = if (g & 1 == 1) qb0 >> sh4 else qb0 & lo4;
                 const n1 = if (g & 1 == 1) qb1 >> sh4 else qb1 & lo4;
-                const q0: V16i = @bitCast(n0 | q5High(bitpos, qh0[r]));
-                const q1: V16i = @bitCast(n1 | q5High(bitpos, qh1[r]));
+                const q0: V16i = @bitCast(n0 | nibbleHigh(bitpos, qh0[r]));
+                const q1: V16i = @bitCast(n1 | nibbleHigh(bitpos, qh1[r]));
                 l[r] = sdot(sdot(@splat(0), q0, x0), q1, x1);
             }
             iacc += hsum4(l) * sm[g];
@@ -921,7 +875,7 @@ fn q5Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
     return sum;
 }
 
-fn q6Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
+fn wordDot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
     const c32: V16i = @splat(32);
     var sum: V4f = @splat(0.0);
     for (0..a.cols >> 8) |bi| {
@@ -952,7 +906,7 @@ fn q6Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
                     const xv: V16i = a.q8i8[(bi * 8 + n_val * 4 + grp) * 34 + 2 + batch * 16 ..][0..16].*;
                     var l: [4]V4i = undefined;
                     inline for (0..4) |r| {
-                        const raw = q6Unpack(grp, q0[r], q1[r], qh[r]);
+                        const raw = wordUnpack(grp, q0[r], q1[r], qh[r]);
                         l[r] = sdot(@splat(0), @as(V16i, @bitCast(raw)) - c32, xv);
                     }
                     iacc += hsum4(l) * sv[s_idx];
@@ -960,42 +914,6 @@ fn q6Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             }
         }
         sum += d * @as(V4f, @splat(a.dx[bi * 8])) * @as(V4f, @floatFromInt(iacc));
-    }
-    return sum;
-}
-
-fn q4Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
-    const lo4: V16u = @splat(0x0f);
-    const sh4: V16u = @splat(4);
-    var sum: V4f = @splat(0.0);
-    for (0..a.cols >> 8) |bi| {
-        var bo: [4]usize = undefined;
-        var d: V4f = undefined;
-        var m: V4f = undefined;
-        var sb: [4]V16u = undefined;
-        inline for (0..4) |r| {
-            bo[r] = r0 + r * rs + bi * 144;
-            d[r] = fp16ToFp32(w[bo[r]] | (@as(u16, w[bo[r] + 1]) << 8));
-            m[r] = fp16ToFp32(w[bo[r] + 2] | (@as(u16, w[bo[r] + 3]) << 8));
-            sb[r] = @bitCast(q5Words(w, bo[r] + 4));
-        }
-        const sm = transpose4(false, sb);
-        inline for (0..8) |g| {
-            const gg = bi * 8 + g;
-            const ci = g >> 1;
-            const x0: V16i = a.q8i8[gg * 34 + 2 ..][0..16].*;
-            const x1: V16i = a.q8i8[gg * 34 + 18 ..][0..16].*;
-            var l: [4]V4i = undefined;
-            inline for (0..4) |r| {
-                const qb0: V16u = w[bo[r] + 16 + 32 * ci ..][0..16].*;
-                const qb1: V16u = w[bo[r] + 32 + 32 * ci ..][0..16].*;
-                const n0 = if (g & 1 == 1) qb0 >> sh4 else qb0 & lo4;
-                const n1 = if (g & 1 == 1) qb1 >> sh4 else qb1 & lo4;
-                l[r] = sdot(sdot(@splat(0), @as(V16i, @bitCast(n0)), x0), @as(V16i, @bitCast(n1)), x1);
-            }
-            const isum: V4f = @floatFromInt(hsum4(l));
-            sum += d * sm[g] * @as(V4f, @splat(a.dx[gg])) * isum - m * sm[8 + g] * @as(V4f, @splat(a.xsum[gg]));
-        }
     }
     return sum;
 }
@@ -1012,48 +930,8 @@ inline fn q3UnpackScales(u8_data: []const u8, sc: usize) [4]u32 {
     };
 }
 
-fn q3Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
-    const threev: V16u = @splat(3);
-    const zero8: V16u = @splat(0);
-    const four8: V16u = @splat(4);
-    const c32: V4f = @splat(32.0);
-    var sum: V4f = @splat(0.0);
-    for (0..a.cols >> 8) |bi| {
-        var bo: [4]usize = undefined;
-        var d: V4f = undefined;
-        var sb: [4]V16u = undefined;
-        inline for (0..4) |r| {
-            bo[r] = r0 + r * rs + bi * 110;
-            d[r] = fp16ToFp32(w[bo[r] + 108] | (@as(u16, w[bo[r] + 109]) << 8));
-            sb[r] = @bitCast(q3UnpackScales(w, bo[r] + 96));
-        }
-        const sv = transpose4(true, sb);
-        inline for (0..16) |is| {
-            const half = is >> 3;
-            const second = is & 1;
-            const kk = (is & 7) >> 1;
-            const shv: @Vector(16, u3) = @splat(@intCast(2 * kk));
-            const mbit: V16u = @splat(@as(u8, 1) << @intCast(kk + half * 4));
-            const gg = bi * 8 + (is >> 1);
-            const xv: V16i = a.q8i8[gg * 34 + 2 + second * 16 ..][0..16].*;
-            var l: [4]V4i = undefined;
-            inline for (0..4) |r| {
-                const qb: V16u = w[bo[r] + 32 + half * 32 + second * 16 ..][0..16].*;
-                const hmb: V16u = w[bo[r] + second * 16 ..][0..16].*;
-                const nz = (hmb & mbit) != zero8;
-                const qv: V16i = @bitCast((qb >> shv) & threev);
-                const hv: V16i = @bitCast(@select(u8, nz, zero8, four8));
-                l[r] = sdot(@splat(0), qv - hv, xv);
-            }
-            const isum: V4f = @floatFromInt(hsum4(l));
-            sum += d * (sv[is] - c32) * @as(V4f, @splat(a.dx[gg])) * isum;
-        }
-    }
-    return sum;
-}
-
-// FIXME decode with a 2-row block instead of 4: halves the live register set per superblock Pure integer reassociation, and makes Q5K, Q6K fast af
-fn q5Dot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
+// FIXME decode with a 2-row block instead of 4: halves the live register set per superblock Pure integer reassociation, and makes NibbleK, WordK fast af
+fn nibbleDot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
     const lo4: V16u = @splat(0x0f);
     const sh4: V16u = @splat(4);
     var sum: V2f = @splat(0.0);
@@ -1068,7 +946,7 @@ fn q5Dot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
             bo[r] = r0 + r * rs + bi * 176;
             d[r] = fp16ToFp32(w[bo[r]] | (@as(u16, w[bo[r] + 1]) << 8));
             m[r] = fp16ToFp32(w[bo[r] + 2] | (@as(u16, w[bo[r] + 3]) << 8));
-            sw[r] = q5Words(w, bo[r] + 4);
+            sw[r] = nibbleWords(w, bo[r] + 4);
             qh0[r] = w[bo[r] + 16 ..][0..16].*;
             qh1[r] = w[bo[r] + 32 ..][0..16].*;
         }
@@ -1086,8 +964,8 @@ fn q5Dot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
                 const qb1: V16u = w[bo[r] + 64 + 32 * ci ..][0..16].*;
                 const n0 = if (g & 1 == 1) qb0 >> sh4 else qb0 & lo4;
                 const n1 = if (g & 1 == 1) qb1 >> sh4 else qb1 & lo4;
-                const q0: V16i = @bitCast(n0 | q5High(bitpos, qh0[r]));
-                const q1: V16i = @bitCast(n1 | q5High(bitpos, qh1[r]));
+                const q0: V16i = @bitCast(n0 | nibbleHigh(bitpos, qh0[r]));
+                const q1: V16i = @bitCast(n1 | nibbleHigh(bitpos, qh1[r]));
                 l[r] = sdot(sdot(@splat(0), q0, x0), q1, x1);
             }
             const xg = a.xsi[gg];
@@ -1100,7 +978,7 @@ fn q5Dot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
     return sum;
 }
 
-fn q6Dot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
+fn wordDot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
     const c32: V16i = @splat(32);
     var sum: V2f = @splat(0.0);
     for (0..a.cols >> 8) |bi| {
@@ -1127,7 +1005,7 @@ fn q6Dot2(w: []const u8, r0: usize, rs: usize, a: Act) V2f {
                     const xv: V16i = a.q8i8[(bi * 8 + n_val * 4 + grp) * 34 + 2 + batch * 16 ..][0..16].*;
                     var l: [2]V4i = undefined;
                     inline for (0..2) |r| {
-                        const raw = q6Unpack(grp, q0[r], q1[r], qh[r]);
+                        const raw = wordUnpack(grp, q0[r], q1[r], qh[r]);
                         l[r] = sdot(@splat(0), @as(V16i, @bitCast(raw)) - c32, xv);
                     }
                     const s0: i32 = @as(i8, @bitCast(w[bo[0] + 192 + s_idx]));
@@ -1145,10 +1023,8 @@ const Dot4Fn = *const fn ([]const u8, usize, usize, Act) V4f;
 
 fn dot4For(t: c.GGML_TYPE) ?Dot4Fn {
     return switch (t) {
-        .Q3_K => q3Dot4,
-        .Q4_K => q4Dot4,
-        .Q5_K => q5Dot4,
-        .Q6_K => q6Dot4,
+        .Nibble => nibbleDot4,
+        .Word => wordDot4,
         else => null,
     };
 }
@@ -1157,17 +1033,16 @@ const Dot2Fn = *const fn ([]const u8, usize, usize, Act) V2f;
 
 fn dot2For(t: c.GGML_TYPE) ?Dot2Fn {
     return switch (t) {
-        .Q5_K => q5Dot2,
-        .Q6_K => q6Dot2,
+        .Nibble => nibbleDot2,
+        .Word => wordDot2,
         else => null,
     };
 }
 
 fn dot1For(t: c.GGML_TYPE) ?KIntDotFn {
     return switch (t) {
-        .Q4_K => dequant.q4kRowDotInt,
-        .Q5_K => dequant.q5kRowDotInt,
-        .Q6_K => dequant.q6kRowDotInt,
+        .Nibble => dequant.nibbleRowDotInt,
+        .Word => dequant.wordRowDotInt,
         else => null,
     };
 }
@@ -1333,7 +1208,7 @@ pub fn gemmBatch(ctx: *c.Context, outs: []const []const []f32, ws: []const c.Qua
     const cols = ws[0].cols;
     for (ws) |w| {
         const kt = kTypeFor(w.quant_type) orelse return false;
-        if (kt != .q4 and kt != .q5 and kt != .q6) return false;
+        if (kt != .nibble and kt != .word) return false;
         if (w.local_u8 == null or w.cols != cols or (cols & 255) != 0 or (w.rows & 1) != 0) return false;
     }
     const allocator = ctx.allocator orelse return false;
@@ -1348,9 +1223,8 @@ pub fn gemmBatch(ctx: *c.Context, outs: []const []const []f32, ws: []const c.Qua
     for (ws, outs) |w, o| {
         const args = KGemmArgs{ .u8_data = w.local_u8.?, .row_size = w.row_size, .act = act, .batch_size = bs, .outs = o };
         switch (kTypeFor(w.quant_type).?) {
-            .q4 => runRollingGemm(.q4, args, w.rows),
-            .q5 => runRollingGemm(.q5, args, w.rows),
-            .q6 => runRollingGemm(.q6, args, w.rows),
+            .nibble => runRollingGemm(.nibble, args, w.rows),
+            .word => runRollingGemm(.word, args, w.rows),
             else => unreachable,
         }
     }
@@ -1367,9 +1241,9 @@ pub const has_i8mm = builtin.cpu.arch == .aarch64 and std.Target.aarch64.feature
 
 pub const ROW_CHUNK: usize = 16;
 
-pub const KType = enum { q8_0, q6, q5, q4 };
+pub const KType = enum { byte, word, nibble };
 
-// FIXME Q8_0-style activations Per-32 scales keep prefill numerically consistent with decode if activations have outlier channels (single scale per 256 goes blind on those).
+// FIXME Byte-style activations Per-32 scales keep prefill numerically consistent with decode if activations have outlier channels (single scale per 256 goes blind on those).
 pub const KAct = struct {
     qs: []i8,
     dxs: []f32,
@@ -1387,7 +1261,7 @@ pub const KGemmArgs = struct {
     outs: []const []f32,
 };
 
-fn tileQ8_0(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
+fn tileByte(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
     var f: [TP]iV4f = undefined;
@@ -1423,7 +1297,7 @@ fn tileQ8_0(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, a
     return f;
 }
 
-fn tileQ6(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
+fn tileWord(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
     const c32: DotBytes = @splat(32);
@@ -1449,8 +1323,8 @@ fn tileQ6(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
                 const qh1: iV16u = w[bo1 + hoff ..][0..16].*;
                 inline for (0..4) |grp| {
                     const s_idx = n_val * 8 + grp * 2 + batch;
-                    const q0 = @as(DotBytes, @bitCast(i8mm_q6Unpack(grp, qa0, qb0, qh0))) - c32;
-                    const q1 = @as(DotBytes, @bitCast(i8mm_q6Unpack(grp, qa1, qb1, qh1))) - c32;
+                    const q0 = @as(DotBytes, @bitCast(i8mm_wordUnpack(grp, qa0, qb0, qh0))) - c32;
+                    const q1 = @as(DotBytes, @bitCast(i8mm_wordUnpack(grp, qa1, qb1, qh1))) - c32;
                     const A0 = zipLo(q0, q1);
                     const A1 = zipHi(q0, q1);
                     const s0: i32 = @as(i8, @bitCast(w[bo0 + 192 + s_idx]));
@@ -1476,7 +1350,7 @@ fn tileQ6(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
     return f;
 }
 
-fn tileQ5(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
+fn tileNibble(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
     var f: [TP]iV4f = undefined;
@@ -1488,8 +1362,8 @@ fn tileQ5(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
         const m0 = fp16ToFp32(w[bo0 + 2] | (@as(u16, w[bo0 + 3]) << 8));
         const d1 = fp16ToFp32(w[bo1] | (@as(u16, w[bo1 + 1]) << 8));
         const m1 = fp16ToFp32(w[bo1 + 2] | (@as(u16, w[bo1 + 3]) << 8));
-        const sw0 = i8mm_q5Words(w, bo0 + 4);
-        const sw1 = i8mm_q5Words(w, bo1 + 4);
+        const sw0 = i8mm_nibbleWords(w, bo0 + 4);
+        const sw1 = i8mm_nibbleWords(w, bo1 + 4);
         const qhA0: iV16u = w[bo0 + 16 ..][0..16].*;
         const qhB0: iV16u = w[bo0 + 32 ..][0..16].*;
         const qhA1: iV16u = w[bo1 + 16 ..][0..16].*;
@@ -1509,10 +1383,10 @@ fn tileQ5(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
             inline for (0..2) |hi| {
                 const g = ci * 2 + hi;
                 const bit: u8 = @as(u8, 1) << (2 * ci + hi);
-                const q0r0 = q5Nib(hi == 1, bit, x0a, qhA0);
-                const q0r1 = q5Nib(hi == 1, bit, x1a, qhA1);
-                const q1r0 = q5Nib(hi == 1, bit, x0b, qhB0);
-                const q1r1 = q5Nib(hi == 1, bit, x1b, qhB1);
+                const q0r0 = nibbleNib(hi == 1, bit, x0a, qhA0);
+                const q0r1 = nibbleNib(hi == 1, bit, x1a, qhA1);
+                const q1r0 = nibbleNib(hi == 1, bit, x0b, qhB0);
+                const q1r1 = nibbleNib(hi == 1, bit, x1b, qhB1);
                 const A0 = zipLo(q0r0, q0r1);
                 const A1 = zipHi(q0r0, q0r1);
                 const A2 = zipLo(q1r0, q1r1);
@@ -1545,75 +1419,7 @@ fn tileQ5(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
     return f;
 }
 
-fn tileQ4(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
-    const nb = act.nb;
-    const stride = nb * 512;
-    const lo_mask: iV16u = @splat(0x0f);
-    const sh4: iV16u = @splat(4);
-    var f: [TP]iV4f = undefined;
-    inline for (0..TP) |i| f[i] = @splat(0.0);
-    for (0..nb) |bi| {
-        const bo0 = r0_off + bi * 144;
-        const bo1 = bo0 + row_size;
-        const d0 = fp16ToFp32(w[bo0] | (@as(u16, w[bo0 + 1]) << 8));
-        const m0 = fp16ToFp32(w[bo0 + 2] | (@as(u16, w[bo0 + 3]) << 8));
-        const d1 = fp16ToFp32(w[bo1] | (@as(u16, w[bo1 + 1]) << 8));
-        const m1 = fp16ToFp32(w[bo1 + 2] | (@as(u16, w[bo1 + 3]) << 8));
-        const sw0 = i8mm_q5Words(w, bo0 + 4);
-        const sw1 = i8mm_q5Words(w, bo1 + 4);
-        var facc: [TP]iV4f = undefined;
-        var macc: [TP]iV4f = undefined;
-        inline for (0..TP) |i| {
-            facc[i] = @splat(0.0);
-            macc[i] = @splat(0.0);
-        }
-        const bblk = act.qs.ptr + tp0 * stride + bi * 512;
-        inline for (0..4) |ci| {
-            const qlb0 = bo0 + 16 + 32 * ci;
-            const qlb1 = bo1 + 16 + 32 * ci;
-            const x0a: iV16u = w[qlb0..][0..16].*;
-            const x0b: iV16u = w[qlb0 + 16 ..][0..16].*;
-            const x1a: iV16u = w[qlb1..][0..16].*;
-            const x1b: iV16u = w[qlb1 + 16 ..][0..16].*;
-            inline for (0..2) |hi| {
-                const g = ci * 2 + hi;
-                const q0r0: DotBytes = @bitCast(if (hi == 1) (x0a >> sh4) else (x0a & lo_mask));
-                const q0r1: DotBytes = @bitCast(if (hi == 1) (x1a >> sh4) else (x1a & lo_mask));
-                const q1r0: DotBytes = @bitCast(if (hi == 1) (x0b >> sh4) else (x0b & lo_mask));
-                const q1r1: DotBytes = @bitCast(if (hi == 1) (x1b >> sh4) else (x1b & lo_mask));
-                const A0 = zipLo(q0r0, q0r1);
-                const A1 = zipHi(q0r0, q0r1);
-                const A2 = zipLo(q1r0, q1r1);
-                const A3 = zipHi(q1r0, q1r1);
-                const sc0 = i8mm_byteOf(sw0[g >> 2], g & 3);
-                const sc1 = i8mm_byteOf(sw1[g >> 2], g & 3);
-                const mn0: i32 = i8mm_byteOf(sw0[2 + (g >> 2)], g & 3);
-                const mn1: i32 = i8mm_byteOf(sw1[2 + (g >> 2)], g & 3);
-                const sv: iV4i = .{ sc0, sc0, sc1, sc1 };
-                const mv: iV4i = .{ mn0, mn0, mn1, mn1 };
-                inline for (0..TP) |tp| {
-                    const bp = bblk + tp * stride + g * 64;
-                    var t = smmla(@splat(0), A0, bp[0..16].*);
-                    t = smmla(t, A1, bp[16..32].*);
-                    t = smmla(t, A2, bp[32..48].*);
-                    t = smmla(t, A3, bp[48..64].*);
-                    const dxs: iV4f = act.dxs[(((tp0 + tp) * nb + bi) * 8 + g) * 4 ..][0..4].*;
-                    const xsm: iV4f = act.xsm[(((tp0 + tp) * nb + bi) * 8 + g) * 4 ..][0..4].*;
-                    facc[tp] += @as(iV4f, @floatFromInt(t * sv)) * dxs;
-                    macc[tp] += @as(iV4f, @floatFromInt(mv)) * xsm;
-                }
-            }
-        }
-        const dw: iV4f = .{ d0, d0, d1, d1 };
-        const mw: iV4f = .{ m0, m0, m1, m1 };
-        inline for (0..TP) |tp| {
-            f[tp] += facc[tp] * dw - macc[tp] * mw;
-        }
-    }
-    return f;
-}
-
-inline fn i8mm_q6Unpack(comptime grp: usize, qa: iV16u, qb: iV16u, qh: iV16u) iV16u {
+inline fn i8mm_wordUnpack(comptime grp: usize, qa: iV16u, qb: iV16u, qh: iV16u) iV16u {
     const lo_mask: iV16u = @splat(0x0f);
     const mask3: iV16u = @splat(3);
     const sh2: iV16u = @splat(2);
@@ -1627,7 +1433,7 @@ inline fn i8mm_q6Unpack(comptime grp: usize, qa: iV16u, qb: iV16u, qh: iV16u) iV
     };
 }
 
-inline fn q5Nib(comptime hi: bool, comptime bit: u8, x: iV16u, qh: iV16u) DotBytes {
+inline fn nibbleNib(comptime hi: bool, comptime bit: u8, x: iV16u, qh: iV16u) DotBytes {
     const lo_mask: iV16u = @splat(0x0f);
     const sh4: iV16u = @splat(4);
     const bitv: iV16u = @splat(bit);
@@ -1638,7 +1444,7 @@ inline fn q5Nib(comptime hi: bool, comptime bit: u8, x: iV16u, qh: iV16u) DotByt
     return @bitCast(nib | hb);
 }
 
-inline fn i8mm_q5Words(w: []const u8, off: usize) [4]u32 {
+inline fn i8mm_nibbleWords(w: []const u8, off: usize) [4]u32 {
     const w0 = i8mm_rd32(w, off);
     const w1 = i8mm_rd32(w, off + 4);
     const w2 = i8mm_rd32(w, off + 8);
@@ -1719,10 +1525,9 @@ inline fn tile(comptime kt: KType, comptime TP: usize, a: *const KGemmArgs, row:
     const w = a.u8_data;
     const ro = row * a.row_size;
     return switch (kt) {
-        .q8_0 => tileQ8_0(TP, w, ro, a.row_size, a.act, tp0),
-        .q6 => tileQ6(TP, w, ro, a.row_size, a.act, tp0),
-        .q5 => tileQ5(TP, w, ro, a.row_size, a.act, tp0),
-        .q4 => tileQ4(TP, w, ro, a.row_size, a.act, tp0),
+        .byte => tileByte(TP, w, ro, a.row_size, a.act, tp0),
+        .word => tileWord(TP, w, ro, a.row_size, a.act, tp0),
+        .nibble => tileNibble(TP, w, ro, a.row_size, a.act, tp0),
     };
 }
 
@@ -1826,7 +1631,7 @@ inline fn storeTileR(comptime TP: usize, f: [TP]iV4f, outs: []const []f32, r0: u
     }
 }
 
-fn tileQ5R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
+fn tileNibbleR(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
     @setEvalBranchQuota(200000);
     const nb = act.nb;
     const stride = nb * 512;
@@ -1854,8 +1659,8 @@ fn tileQ5R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, 
             const m1 = fp16ToFp32(w[b1 + 2] | (@as(u16, w[b1 + 3]) << 8));
             dw[rp] = .{ d0, d0, d1, d1 };
             mw[rp] = .{ m0, m0, m1, m1 };
-            sw0[rp] = i8mm_q5Words(w, b0 + 4);
-            sw1[rp] = i8mm_q5Words(w, b1 + 4);
+            sw0[rp] = i8mm_nibbleWords(w, b0 + 4);
+            sw1[rp] = i8mm_nibbleWords(w, b1 + 4);
             qhA0[rp] = w[b0 + 16 ..][0..16].*;
             qhB0[rp] = w[b0 + 32 ..][0..16].*;
             qhA1[rp] = w[b1 + 16 ..][0..16].*;
@@ -1891,10 +1696,10 @@ fn tileQ5R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, 
                 var sv: [R]iV4i = undefined;
                 var mv: [R]iV4i = undefined;
                 inline for (0..R) |rp| {
-                    const q0r0 = q5Nib(hi == 1, bit, x0a[rp], qhA0[rp]);
-                    const q0r1 = q5Nib(hi == 1, bit, x1a[rp], qhA1[rp]);
-                    const q1r0 = q5Nib(hi == 1, bit, x0b[rp], qhB0[rp]);
-                    const q1r1 = q5Nib(hi == 1, bit, x1b[rp], qhB1[rp]);
+                    const q0r0 = nibbleNib(hi == 1, bit, x0a[rp], qhA0[rp]);
+                    const q0r1 = nibbleNib(hi == 1, bit, x1a[rp], qhA1[rp]);
+                    const q1r0 = nibbleNib(hi == 1, bit, x0b[rp], qhB0[rp]);
+                    const q1r1 = nibbleNib(hi == 1, bit, x1b[rp], qhB1[rp]);
                     A0[rp] = zipLo(q0r0, q0r1);
                     A1[rp] = zipHi(q0r0, q0r1);
                     A2[rp] = zipLo(q1r0, q1r1);
@@ -1932,7 +1737,7 @@ fn tileQ5R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, 
     return f;
 }
 
-fn tileQ6R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
+fn tileWordR(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
     @setEvalBranchQuota(200000);
     const nb = act.nb;
     const stride = nb * 512;
@@ -1976,8 +1781,8 @@ fn tileQ6R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, 
                         const qa1: iV16u = w[b1 + off ..][0..16].*;
                         const qb1: iV16u = w[b1 + off + 32 ..][0..16].*;
                         const qh1: iV16u = w[b1 + hoff ..][0..16].*;
-                        const q0 = @as(DotBytes, @bitCast(i8mm_q6Unpack(grp, qa0, qb0, qh0))) - c32;
-                        const q1 = @as(DotBytes, @bitCast(i8mm_q6Unpack(grp, qa1, qb1, qh1))) - c32;
+                        const q0 = @as(DotBytes, @bitCast(i8mm_wordUnpack(grp, qa0, qb0, qh0))) - c32;
+                        const q1 = @as(DotBytes, @bitCast(i8mm_wordUnpack(grp, qa1, qb1, qh1))) - c32;
                         A0[rp] = zipLo(q0, q1);
                         A1[rp] = zipHi(q0, q1);
                         const s0: i32 = @as(i8, @bitCast(w[b0 + 192 + s_idx]));
@@ -2011,108 +1816,10 @@ inline fn q4Nib(comptime hi: bool, x: iV16u) DotBytes {
     return @bitCast(if (hi) (x >> sh4) else (x & lo_mask));
 }
 
-fn tileQ4R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
-    @setEvalBranchQuota(200000);
-    const nb = act.nb;
-    const stride = nb * 512;
-    var f: [R][TP]iV4f = undefined;
-    inline for (0..R) |rp| {
-        inline for (0..TP) |tp| f[rp][tp] = @splat(0.0);
-    }
-    for (0..nb) |bi| {
-        var bo: [R]usize = undefined;
-        var dw: [R]iV4f = undefined;
-        var mw: [R]iV4f = undefined;
-        var sw0: [R][4]u32 = undefined;
-        var sw1: [R][4]u32 = undefined;
-        inline for (0..R) |rp| {
-            const b0 = r0_off + rp * 2 * row_size + bi * 144;
-            const b1 = b0 + row_size;
-            bo[rp] = b0;
-            const d0 = fp16ToFp32(w[b0] | (@as(u16, w[b0 + 1]) << 8));
-            const m0 = fp16ToFp32(w[b0 + 2] | (@as(u16, w[b0 + 3]) << 8));
-            const d1 = fp16ToFp32(w[b1] | (@as(u16, w[b1 + 1]) << 8));
-            const m1 = fp16ToFp32(w[b1 + 2] | (@as(u16, w[b1 + 3]) << 8));
-            dw[rp] = .{ d0, d0, d1, d1 };
-            mw[rp] = .{ m0, m0, m1, m1 };
-            sw0[rp] = i8mm_q5Words(w, b0 + 4);
-            sw1[rp] = i8mm_q5Words(w, b1 + 4);
-        }
-        var facc: [R][TP]iV4f = undefined;
-        var macc: [R][TP]iV4f = undefined;
-        inline for (0..R) |rp| {
-            inline for (0..TP) |tp| {
-                facc[rp][tp] = @splat(0.0);
-                macc[rp][tp] = @splat(0.0);
-            }
-        }
-        const bblk = act.qs.ptr + tp0 * stride + bi * 512;
-        inline for (0..4) |ci| {
-            var x0a: [R]iV16u = undefined;
-            var x0b: [R]iV16u = undefined;
-            var x1a: [R]iV16u = undefined;
-            var x1b: [R]iV16u = undefined;
-            inline for (0..R) |rp| {
-                x0a[rp] = w[bo[rp] + 16 + 32 * ci ..][0..16].*;
-                x0b[rp] = w[bo[rp] + 32 + 32 * ci ..][0..16].*;
-                x1a[rp] = w[bo[rp] + row_size + 16 + 32 * ci ..][0..16].*;
-                x1b[rp] = w[bo[rp] + row_size + 32 + 32 * ci ..][0..16].*;
-            }
-            inline for (0..2) |hi| {
-                const g = ci * 2 + hi;
-                var A0: [R]DotBytes = undefined;
-                var A1: [R]DotBytes = undefined;
-                var A2: [R]DotBytes = undefined;
-                var A3: [R]DotBytes = undefined;
-                var sv: [R]iV4i = undefined;
-                var mv: [R]iV4i = undefined;
-                inline for (0..R) |rp| {
-                    const q0r0 = q4Nib(hi == 1, x0a[rp]);
-                    const q0r1 = q4Nib(hi == 1, x1a[rp]);
-                    const q1r0 = q4Nib(hi == 1, x0b[rp]);
-                    const q1r1 = q4Nib(hi == 1, x1b[rp]);
-                    A0[rp] = zipLo(q0r0, q0r1);
-                    A1[rp] = zipHi(q0r0, q0r1);
-                    A2[rp] = zipLo(q1r0, q1r1);
-                    A3[rp] = zipHi(q1r0, q1r1);
-                    const sc0 = i8mm_byteOf(sw0[rp][g >> 2], g & 3);
-                    const sc1 = i8mm_byteOf(sw1[rp][g >> 2], g & 3);
-                    const mn0 = i8mm_byteOf(sw0[rp][2 + (g >> 2)], g & 3);
-                    const mn1 = i8mm_byteOf(sw1[rp][2 + (g >> 2)], g & 3);
-                    sv[rp] = .{ sc0, sc0, sc1, sc1 };
-                    mv[rp] = .{ mn0, mn0, mn1, mn1 };
-                }
-                inline for (0..TP) |tp| {
-                    const bp = bblk + tp * stride + g * 64;
-                    const b0: DotBytes = bp[0..16].*;
-                    const b1: DotBytes = bp[16..32].*;
-                    const b2: DotBytes = bp[32..48].*;
-                    const b3: DotBytes = bp[48..64].*;
-                    inline for (0..R) |rp| {
-                        var t = smmla(@splat(0), A0[rp], b0);
-                        t = smmla(t, A1[rp], b1);
-                        t = smmla(t, A2[rp], b2);
-                        t = smmla(t, A3[rp], b3);
-                        const dxs: iV4f = act.dxs[(((tp0 + tp) * nb + bi) * 8 + g) * 4 ..][0..4].*;
-                        const xsm: iV4f = act.xsm[(((tp0 + tp) * nb + bi) * 8 + g) * 4 ..][0..4].*;
-                        facc[rp][tp] += @as(iV4f, @floatFromInt(t * sv[rp])) * dxs;
-                        macc[rp][tp] += @as(iV4f, @floatFromInt(mv[rp])) * xsm;
-                    }
-                }
-            }
-        }
-        inline for (0..R) |rp| {
-            inline for (0..TP) |tp| f[rp][tp] += facc[rp][tp] * dw[rp] - macc[rp][tp] * mw[rp];
-        }
-    }
-    return f;
-}
-
 fn tileR(comptime kt: KType, comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
     return switch (kt) {
-        .q4 => tileQ4R(TP, R, w, r0_off, row_size, act, tp0),
-        .q5 => tileQ5R(TP, R, w, r0_off, row_size, act, tp0),
-        .q6 => tileQ6R(TP, R, w, r0_off, row_size, act, tp0),
+        .nibble => tileNibbleR(TP, R, w, r0_off, row_size, act, tp0),
+        .word => tileWordR(TP, R, w, r0_off, row_size, act, tp0),
         else => unreachable,
     };
 }

@@ -8,19 +8,11 @@ pub const heap: std.mem.Allocator = std.heap.c_allocator;
 pub const GGML_TYPE = enum(u32) {
     F32 = 0,
     F16 = 1,
-    Q4_0 = 2,
-    Q4_1 = 3,
-    Q5_0 = 6,
-    Q5_1 = 7,
-    Q8_0 = 8,
+    Byte = 8,
     Q8_1 = 9,
-    Q2_K = 10,
-    Q3_K = 11,
-    Q4_K = 12,
-    Q5_K = 13,
-    Q6_K = 14,
+    Nibble = 13,
+    Word = 14,
     Q8_K = 15,
-    IQ4_NL = 20,
     BF16 = 30,
     _,
 };
@@ -48,24 +40,13 @@ pub const Backend = enum(u8) {
 
 pub const GGUF_MAGIC: u32 = 0x46554747;
 
-pub const QK4_0: usize = 32;
-pub const QK4_1: usize = 32;
-pub const QK5_0: usize = 32;
-pub const QK5_1: usize = 32;
 pub const QK8_0: usize = 32;
 pub const QK_K: usize = 256;
-pub const QK4_NL: usize = 32;
 
 pub const Q8_0_BLOCK_SIZE: usize = 34;
 pub const PREFILL_BATCH_SIZE: usize = @import("build_opts").prefillBatch;
-pub const DECISION_BATCH_SIZE: usize = @import("build_opts").decisionBatch;
-pub const BATCH_MAX: usize = @max(PREFILL_BATCH_SIZE, DECISION_BATCH_SIZE);
+pub const BATCH_MAX: usize = PREFILL_BATCH_SIZE;
 pub const BATCH_SLOTS: usize = 20;
-
-pub const kvalues_iq4nl: [16]i32 = .{
-    -127, -104, -83, -65, -49, -35, -22, -10,
-    1,    13,   25,  38,  53,  69,  89,  113,
-};
 
 pub const SKIP_METADATA_KEYS: [21][]const u8 = .{
     "general.author",
@@ -188,9 +169,6 @@ pub const Config = struct {
     ssm_d_state: usize = 0,
     ssm_dt_rank: usize = 0,
     ssm_n_group: usize = 0,
-    mb_global_every: usize = 3,
-    is_modernbert: bool = false,
-    decision_noncausal: bool = false,
     is_decision: bool = false,
     model_name: []const u8 = "",
 };
@@ -241,13 +219,6 @@ pub const LayerWeights = struct {
     ffn_gate_bias: ?[]const f32 = null,
     ffn_up_bias: ?[]const f32 = null,
     ffn_down_bias: ?[]const f32 = null,
-    g4_post_attn_norm: ?[]const f32 = null,
-    g4_ffn_post_norm: ?[]const f32 = null,
-    g4_per_layer_post_norm: ?[]const f32 = null,
-    g4_per_layer_inp_gate: ?QuantizedTensor = null,
-    g4_per_layer_proj: ?QuantizedTensor = null,
-    g4_out_scale: ?[]const f32 = null,
-    g4_rope_freqs: ?[]const f32 = null,
 };
 
 pub const Weights = struct {
@@ -255,14 +226,10 @@ pub const Weights = struct {
     layers: []LayerWeights = &.{},
     rms_final_weight: ?[]const f32 = null,
     wcls: ?QuantizedTensor = null,
-    g4_per_layer_tok_embd: ?QuantizedTensor = null,
-    g4_per_layer_model_proj: ?QuantizedTensor = null,
-    g4_per_layer_proj_norm: ?[]const f32 = null,
     ap_rope_freqs: ?[]const f32 = null,
     lfm3_rope_freqs: ?[]const f32 = null,
     decision_readout: ?[]const f32 = null,
     decision_readout_rows: usize = 0,
-    mb_tok_norm: ?[]const f32 = null,
 };
 
 pub const RunState = struct {
@@ -363,17 +330,6 @@ pub const RunState = struct {
     gdn_g: ?[]f32 = null,
     gdn_delta: ?[]f32 = null,
     gdn_out: ?[]f32 = null,
-    g4_key_cache: ?[]u8 = null,
-    g4_value_cache: ?[]u8 = null,
-    g4_kv_offset: []usize = &.{},
-    g4_kv_bytes: []usize = &.{},
-    g4_rope_inv_swa: ?[]f32 = null,
-    g4_rope_inv_full: ?[]f32 = null,
-    g4_rope_factors: ?[]f32 = null,
-    g4_ple_cur: ?[]f32 = null,
-    g4_ple_proj: ?[]f32 = null,
-    g4_ple_gate: ?[]f32 = null,
-    g4_attn_out: ?[]f32 = null,
 
     //FIXME cache: prefix KV + recurrent-state reuse across generation calls.
     cache_valid: bool = false,
@@ -474,7 +430,7 @@ pub const Context = struct {
     tiktoken_byte_to_unicode: ?std.AutoHashMap(i32, i32) = null,
     tiktoken_unicode_to_byte: ?std.AutoHashMap(i32, i32) = null,
     token_to_bytes_buf: [256]u8 = @splat(0),
-    g4_bpe_ranks: ?std.StringHashMap(u32) = null,
+    bpe_ranks: ?std.StringHashMap(u32) = null,
 
     perf_baseline_rss: u64 = 0,
     perf_load_time_ns: u64 = 0,

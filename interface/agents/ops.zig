@@ -371,7 +371,7 @@ fn loadFloatHelper(ctx: *c.Context, prefix: []const u8, suffix: []const u8, tens
 
 fn needsLocalBuffers(quant_type: c.GGML_TYPE) bool {
     return switch (quant_type) {
-        .Q8_0, .Q4_0, .Q4_1, .Q5_0, .Q5_1, .IQ4_NL, .Q2_K, .Q3_K, .Q4_K, .Q5_K, .Q6_K => true,
+        .Byte, .Nibble, .Word => true,
         else => false,
     };
 }
@@ -402,7 +402,7 @@ fn loadQuantHelper(ctx: *c.Context, prefix: []const u8, suffix: []const u8, rows
     return qt;
 }
 
-// TODO: 6 families supported currently -> The default Llama 3.2, Falcon H1 & H1R, Qwen 3.5, LFM 2.6, Granite 4.2, MiniCPM5 and Apertus 1.5
+// Supported model families: lfm3 (LFM3-1.7B) and qwen35 (Qwen3.5-4B, GLiDE-0.8B, KnowLine-4B).
 fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Allocator) !c.Weights {
     const tensors = &gguf.tensors;
     const base_offset = gguf.tensor_data_offset;
@@ -454,13 +454,6 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
         layer.w2 = loadQuantHelper(ctx, prefix, "ffn_down.weight", config.dim, ffn, tensors, base_offset);
         layer.w3 = loadQuantHelper(ctx, prefix, "ffn_up.weight", ffn, config.dim, tensors, base_offset);
 
-        if (config.is_modernbert) {
-            layer.wq = loadQuantHelper(ctx, prefix, "attn_qkv.weight", 3 * config.dim, config.dim, tensors, base_offset);
-            layer.wo = loadQuantHelper(ctx, prefix, "attn_output.weight", config.dim, config.dim, tensors, base_offset);
-            layer.w1 = loadQuantHelper(ctx, prefix, "ffn_up.weight", 2 * config.hidden_dim, config.dim, tensors, base_offset);
-            layer.w2 = loadQuantHelper(ctx, prefix, "ffn_down.weight", config.dim, config.hidden_dim, tensors, base_offset);
-        }
-
         if (config.is_qwen35) {
             layer.rms_ffn_weight = loadFloatHelper(ctx, prefix, "post_attention_norm.weight", tensors, base_offset, allocator);
             const is_recr = (l + 1) % config.full_attn_interval != 0;
@@ -507,9 +500,6 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
         layers[l] = layer;
     }
 
-    const g4_per_layer_tok_embd: ?c.QuantizedTensor = null;
-    const g4_per_layer_model_proj: ?c.QuantizedTensor = null;
-    const g4_per_layer_proj_norm: ?[]const f32 = null;
 
     const ap_rope_freqs: ?[]const f32 = null;
 
@@ -524,11 +514,6 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
     if (tensors.get("cls.output.weight")) |t| {
         decision_readout = dequantizeTensor(ctx, base_offset + t.offset, t.n_elements, t.quant_type, allocator) catch null;
         if (decision_readout != null and t.dims.len >= 2) decision_readout_rows = t.dims[1];
-    }
-
-    var mb_tok_norm: ?[]const f32 = null;
-    if (config.is_modernbert) {
-        mb_tok_norm = loadFloatHelper(ctx, "", "token_embd_norm.weight", tensors, base_offset, allocator);
     }
 
     var rms_final_weight: ?[]const f32 = null;
@@ -576,14 +561,10 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
         .layers = layers,
         .rms_final_weight = rms_final_weight,
         .wcls = wcls,
-        .g4_per_layer_tok_embd = g4_per_layer_tok_embd,
-        .g4_per_layer_model_proj = g4_per_layer_model_proj,
-        .g4_per_layer_proj_norm = g4_per_layer_proj_norm,
         .ap_rope_freqs = ap_rope_freqs,
         .lfm3_rope_freqs = lfm3_rope_freqs,
         .decision_readout = decision_readout,
         .decision_readout_rows = decision_readout_rows,
-        .mb_tok_norm = mb_tok_norm,
     };
 }
 pub const FindSpecialTokenFn = *const fn (ctx: *c.Context, token_str: []const u8) i32;
@@ -727,15 +708,6 @@ fn createRunState(config: *c.Config, ctx_top_k: i32, allocator: std.mem.Allocato
         ssm_y_buf = try allocator.alloc(f32, config.dim);
     }
 
-    const g4_key_cache: ?[]u8 = null;
-    const g4_value_cache: ?[]u8 = null;
-    const g4_kv_offset: []usize = &.{};
-    const g4_kv_bytes: []usize = &.{};
-    const g4_rope_inv_swa: ?[]f32 = null;
-    const g4_rope_inv_full: ?[]f32 = null;
-    const g4_ple_cur: ?[]f32 = null;
-    const g4_ple_proj: ?[]f32 = null;
-    const g4_ple_gate: ?[]f32 = null;
 
     // FIXME Size the top-k scratch to the full vocab so any runtime top_k is safe.
     _ = ctx_top_k;
@@ -832,15 +804,6 @@ fn createRunState(config: *c.Config, ctx_top_k: i32, allocator: std.mem.Allocato
         .gdn_g = gdn_g,
         .gdn_delta = gdn_delta,
         .gdn_out = gdn_out,
-        .g4_key_cache = g4_key_cache,
-        .g4_value_cache = g4_value_cache,
-        .g4_kv_offset = g4_kv_offset,
-        .g4_kv_bytes = g4_kv_bytes,
-        .g4_rope_inv_swa = g4_rope_inv_swa,
-        .g4_rope_inv_full = g4_rope_inv_full,
-        .g4_ple_cur = g4_ple_cur,
-        .g4_ple_proj = g4_ple_proj,
-        .g4_ple_gate = g4_ple_gate,
     };
 }
 
@@ -857,10 +820,9 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     const arch = gguf.string_meta.get("general.architecture") orelse "llama";
     const is_qwen35 = std.mem.eql(u8, arch, "qwen35");
     const is_lfm3 = std.mem.eql(u8, arch, "lfm3");
-    const is_modernbert = std.mem.eql(u8, arch, "modern-bert");
     const meta_prefix = arch;
 
-    if (!(is_qwen35 or is_lfm3 or is_modernbert)) return error.UnsupportedArchitecture;
+    if (!(is_qwen35 or is_lfm3)) return error.UnsupportedArchitecture;
 
     if (on_progress) |cb| cb("Loaded model now progressing...");
 
@@ -931,7 +893,6 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
         break :blk @floatCast(gguf.number_meta.get(key) orelse 1e-6);
     };
 
-    if (is_modernbert) config.is_modernbert = true;
     config.fast_kernel = false;
 
     if (is_qwen35) {
@@ -1037,8 +998,7 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     if (config.head_dim == 0) config.head_dim = config.dim / config.n_heads;
     if (config.n_rot == 0) config.n_rot = config.head_dim;
 
-    config.decision_noncausal = gguf.tensors.get("cls.output.weight") != null;
-    config.is_decision = gguf.is_decision or config.is_modernbert or config.decision_noncausal;
+    config.is_decision = gguf.is_decision or gguf.tensors.get("cls.output.weight") != null;
     config.model_name = gguf.string_meta.get("general.name") orelse "";
 
     const tokenizer = try allocator.create(c.Tokenizer);

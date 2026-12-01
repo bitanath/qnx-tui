@@ -1,14 +1,16 @@
 const std = @import("std");
 const builtin = @import("builtin");
-const c = @import("constants.zig");
-const genny = @import("genny.zig");
+const build_opts = @import("build_opts");
+
+const tfm = @import("tfm.zig");
 const mats = @import("mats.zig");
+const genny = @import("genny.zig");
+const c = @import("constants.zig");
+const dec = @import("decisions.zig");
+// const hyper = @import("accelerator.zig");
+
 const stream = @import("accelerator.zig");
 const Session = stream.Session;
-const tfm = @import("tfm.zig");
-const dec = @import("decisions.zig");
-const hyper = @import("accelerator.zig");
-const build_opts = @import("build_opts");
 
 const embedded: []const u8 = if (!build_opts.hostModel) @embedFile(build_opts.modelFile) else ""; //TODO: build GGUF for framework vs append for dylib
 var host_model: ?[]const u8 = null;
@@ -127,7 +129,7 @@ pub export fn model_set_think(handle: ?*Model, on: bool) void {
 }
 
 pub export fn model_thread_count() usize {
-    return hyper.defaultThreads();
+    return stream.defaultThreads();
 }
 
 pub export fn model_free(handle: ?*Model) void {
@@ -160,8 +162,6 @@ pub export fn model_capture_stop(handle: ?*Model, layer: i32) void {
     c.setCaptureStop(layer);
 }
 
-// MARK: - Intermediate-feature capture for embeddings / RSD (retrieval + diff).
-
 var feat_out: ?[*]f32 = null;
 var feat_dim: usize = 0;
 var feat_rows: usize = 0;
@@ -169,7 +169,7 @@ var feat_lo: i32 = 0;
 var feat_hi: i32 = 0;
 var feat_per_layer: bool = false;
 var feat_counts: ?[*]u32 = null;
-var feat_site: u32 = @intFromEnum(c.CaptureSite.res_ffn);
+var feat_site: u32 = @backingInt(c.CaptureSite.res_ffn); // HACK: - Intermediate-feature capture for embeddings / RSD / Retrieval / Semantic Diff
 
 fn featureCapture(site: u32, layer: i32, token_index: usize, dim: usize, data: [*]const f32) callconv(.c) void {
     if (site != feat_site) return;
@@ -205,7 +205,7 @@ fn resetCaptureState(ctx: *c.Context) void {
 }
 
 fn runFeatures(ctx: *c.Context, ids: []const i32, lo_in: i32, hi_in: i32, per_layer: bool, out: [*]f32, allocator: std.mem.Allocator) isize {
-    return runFeaturesSite(ctx, ids, lo_in, hi_in, @intFromEnum(c.CaptureSite.res_ffn), per_layer, out, allocator);
+    return runFeaturesSite(ctx, ids, lo_in, hi_in, @backingInt(c.CaptureSite.res_ffn), per_layer, out, allocator);
 }
 
 fn runFeaturesSite(ctx: *c.Context, ids: []const i32, lo_in: i32, hi_in: i32, site: u32, per_layer: bool, out: [*]f32, allocator: std.mem.Allocator) isize {
@@ -245,7 +245,7 @@ fn runFeaturesSite(ctx: *c.Context, ids: []const i32, lo_in: i32, hi_in: i32, si
         c.setCaptureStop(-1);
         feat_out = null;
         feat_counts = null;
-        feat_site = @intFromEnum(c.CaptureSite.res_ffn);
+        feat_site = @backingInt(c.CaptureSite.res_ffn);
     }
 
     var offset: usize = 0;
@@ -373,9 +373,41 @@ pub export fn model_decision(handle: ?*Model, request_json: [*:0]const u8, out_p
     if (out_cap == 0) return 0;
     var req = dec.parseRequest(std.mem.sliceTo(request_json, 0)) catch |e| return dec.parseErrorCode(e);
     defer req.deinit();
-    if (model.ctx.n_threads == 0) model.ctx.n_threads = hyper.allThreads();
+    if (model.ctx.n_threads == 0) model.ctx.n_threads = stream.allThreads();
     const n = dec.runRequest(&model.ctx, &req, 1.0, out_probs[0..out_cap]) catch |e| return dec.runErrorCode(e);
     return @intCast(n);
+}
+
+pub const QuestionResult = struct {
+    name: []const u8,
+    keys: []const []const u8,
+    probs: []const f32,
+    choice: []const u8,
+};
+
+pub fn runDecide(handle: ?*Model, request_json: []const u8, allocator: std.mem.Allocator) ![]QuestionResult {
+    const model = handle orelse return error.NoModel;
+    var req = try dec.parseRequest(request_json);
+    defer req.deinit();
+    if (model.ctx.n_threads == 0) model.ctx.n_threads = stream.allThreads();
+    const results = try allocator.alloc(QuestionResult, req.questions.len);
+    for (req.questions, 0..) |*q, i| {
+        const keys = try allocator.alloc([]const u8, q.pairs.len);
+        for (q.pairs, 0..) |p, j| keys[j] = try allocator.dupe(u8, p.key);
+        const probs = try allocator.alloc(f32, q.pairs.len);
+        _ = try dec.runQuestion(&model.ctx, req.state, q, 1.0, probs);
+        var best: usize = 0;
+        for (probs, 0..) |v, k| {
+            if (v > probs[best]) best = k;
+        }
+        results[i] = .{
+            .name = try allocator.dupe(u8, q.name),
+            .keys = keys,
+            .probs = probs,
+            .choice = keys[best],
+        };
+    }
+    return results;
 }
 
 pub export fn agents_kernel_selfcheck() i32 {

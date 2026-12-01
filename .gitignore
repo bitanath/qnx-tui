@@ -5,7 +5,9 @@
 qnx-setup-*
 
 # everything scripts/build.sh generates (it cleans these first)
-/interface/build/
+# (the framework model manifest is tracked so the baked model is visible in git)
+/interface/build/*
+!/interface/build/model.zig
 /libraries/zig-lib/
 /libraries/opentui/packages/native/zig-deps/uucode-opentui/src/z_tables.zig
 

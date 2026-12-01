@@ -1,14 +1,15 @@
 const std = @import("std");
-const builtin = @import("builtin");
-const c = @import("constants.zig");
 const tfm = @import("tfm.zig");
+const builtin = @import("builtin");
 const decoders = @import("tfm.zig").decoders;
+
 const op = @import("ops.zig");
+const c = @import("constants.zig");
+
+const debug = c.debug;
 const nowNs = c.nowNs;
 const log = c.log;
 const rng = @import("accelerator.zig");
-
-const debug = c.debug;
 
 pub fn resetSession(ctx: *c.Context) void {
     const state = ctx.state orelse return;
@@ -136,10 +137,7 @@ pub fn prepareCache(ctx: *c.Context, tokens: []const i32) usize {
     return reuse;
 }
 
-pub fn batchCapacity(ctx: *c.Context) usize {
-    if (ctx.config) |cfg| {
-        if (cfg.decision_noncausal) return c.DECISION_BATCH_SIZE;
-    }
+pub fn batchCapacity(_: *c.Context) usize {
     return c.PREFILL_BATCH_SIZE;
 }
 
@@ -448,7 +446,7 @@ pub fn trace(comptime fmt: []const u8, args: anytype) void {
 }
 
 pub fn generate(ctx: *c.Context, chat_history: []const c.ChatMessage, on_token: ?c.FnRender, cancel: ?*const std.atomic.Value(bool), allocator: std.mem.Allocator) ![]u8 {
-    //TODO: - AI generated to add other model architectures, we will support LFM, Falcon, Gemma, Granite, Apertus and Qwen for SLMs
+    //NOTE: - Supported models: LFM3 (lfm3) and Qwen3.5 / GLiDE / KnowLine (qwen35).
     const config = ctx.config orelse return error.NoConfig;
     const t = ctx.tokenizer orelse return error.NoTokenizer;
 
@@ -1135,7 +1133,6 @@ fn bpeEncode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![
     if (ctx.tokenizer) |tok| {
         if (isLlama3Pre(tok.pre)) return llama3Encode(ctx, text, allocator);
         if (std.mem.eql(u8, tok.pre, "qwen35")) return qwen35Encode(ctx, text, allocator);
-        if (isGpt2Pre(tok.pre)) return gpt2Encode(ctx, text, allocator);
     }
     buildSortedVocab(ctx, allocator);
     if (ctx.trie_node_id == null) return error.TrieNotBuilt;
@@ -1266,8 +1263,6 @@ fn encodeQwen35(ctx: *c.Context, chat_history: []const c.ChatMessage, sys_prompt
     return bpeEncode(ctx, buf.items, allocator);
 }
 
-const granite_default_system = "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.";
-
 fn trieLookup(ctx: *c.Context, s: []const u8) i32 {
     const node_id = ctx.trie_node_id orelse return -1;
     const child_start = ctx.trie_child_start orelse return -1;
@@ -1292,7 +1287,7 @@ fn trieLookup(ctx: *c.Context, s: []const u8) i32 {
 }
 
 fn ensureBpeRanks(ctx: *c.Context, allocator: std.mem.Allocator) void {
-    if (ctx.g4_bpe_ranks != null) return;
+    if (ctx.bpe_ranks != null) return;
     const t = ctx.tokenizer orelse return;
     var map = std.StringHashMap(u32).init(allocator);
     for (t.merges, 0..) |m, idx| {
@@ -1302,12 +1297,12 @@ fn ensureBpeRanks(ctx: *c.Context, allocator: std.mem.Allocator) void {
         const key = std.fmt.allocPrint(allocator, "{s}\x00{s}", .{ m[0..sp], m[sp + 1 ..] }) catch continue;
         map.put(key, @intCast(idx)) catch {};
     }
-    ctx.g4_bpe_ranks = map;
+    ctx.bpe_ranks = map;
 }
 
 fn bpeMergeSegment(ctx: *c.Context, seg: []const u8, tokens: *std.array_list.AlignedManaged(i32, null), arena: std.mem.Allocator) !void {
     if (seg.len == 0) return;
-    const ranks = ctx.g4_bpe_ranks orelse return;
+    const ranks = ctx.bpe_ranks orelse return;
 
     var syms = std.array_list.AlignedManaged([]const u8, null).init(arena);
     var i: usize = 0;
@@ -1416,146 +1411,8 @@ fn emitGpt2Word(ctx: *c.Context, word: []const u8, tokens: *std.array_list.Align
     try bpeMergeSegment(ctx, enc_bytes, tokens, arena);
 }
 
-fn gpt2EncodeSegment(
-    ctx: *c.Context,
-    text: []const u8,
-    tokens: *std.array_list.AlignedManaged(i32, null),
-    scratch: std.mem.Allocator,
-    arena: std.mem.Allocator,
-) !void {
-    if (text.len == 0) return;
-
-    var cps = std.array_list.AlignedManaged(u32, null).init(scratch);
-    defer cps.deinit();
-    var offs = std.array_list.AlignedManaged(usize, null).init(scratch);
-    defer offs.deinit();
-
-    var i: usize = 0;
-    while (i < text.len) {
-        const cl = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
-        const m = @min(@as(usize, cl), text.len - i);
-        const cp = std.unicode.utf8Decode(text[i..][0..m]) catch 0xFFFD;
-        try cps.append(cp);
-        try offs.append(i);
-        i += m;
-    }
-    try offs.append(text.len);
-
-    const n = cps.items.len;
-    var pos: usize = 0;
-    while (pos < n) {
-        const start = pos;
-        const ch = cps.items[pos];
-        var matched = false;
-
-        if (ch == '\'' and pos + 1 < n) {
-            const nx = cps.items[pos + 1];
-            if (nx == 's' or nx == 't' or nx == 'm' or nx == 'd') {
-                pos += 2;
-                matched = true;
-            } else if (pos + 2 < n) {
-                const n2 = cps.items[pos + 2];
-                if ((nx == 'r' and n2 == 'e') or (nx == 'v' and n2 == 'e') or (nx == 'l' and n2 == 'l')) {
-                    pos += 3;
-                    matched = true;
-                }
-            }
-        }
-        if (matched) {
-            try emitGpt2Word(ctx, text[offs.items[start]..offs.items[pos]], tokens, arena);
-            continue;
-        }
-
-        const f = cptFlags(ch);
-        const lead = ch == ' ';
-        const f2 = if (lead and pos + 1 < n) cptFlags(cps.items[pos + 1]) else f;
-
-        if (f2.letter or f2.number or (f2.in_range and !f2.ws and !f2.letter and !f2.number)) {
-            var p = pos + @as(usize, if (lead) 1 else 0);
-            while (true) {
-                const g = if (p < n) cptFlags(cps.items[p]) else CptFlags{};
-                if (f2.letter) {
-                    if (!g.letter) break;
-                } else if (f2.number) {
-                    if (!g.number) break;
-                } else if (!g.in_range or g.ws or g.letter or g.number) break;
-                p += 1;
-            }
-            pos = p;
-            try emitGpt2Word(ctx, text[offs.items[start]..offs.items[pos]], tokens, arena);
-            continue;
-        }
-
-        var nw: usize = 0;
-        while (pos + nw < n and cptFlags(cps.items[pos + nw]).ws) nw += 1;
-
-        if (nw > 1 and pos + nw < n) {
-            pos += nw - 1;
-            try emitGpt2Word(ctx, text[offs.items[start]..offs.items[pos]], tokens, arena);
-            continue;
-        }
-        if (nw > 0) {
-            pos += nw;
-            try emitGpt2Word(ctx, text[offs.items[start]..offs.items[pos]], tokens, arena);
-            continue;
-        }
-
-        pos += 1;
-        try emitGpt2Word(ctx, text[offs.items[start]..offs.items[pos]], tokens, arena);
-    }
-}
-
-fn gpt2Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
-    buildSortedVocab(ctx, allocator);
-    if (ctx.trie_node_id == null) return error.TrieNotBuilt;
-    ensureBpeRanks(ctx, allocator);
-
-    var scratch = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-    defer scratch.deinit();
-    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-    defer arena.deinit();
-
-    var tokens = std.array_list.AlignedManaged(i32, null).init(allocator);
-    errdefer tokens.deinit();
-
-    const specials = ctx.special_toks orelse &.{};
-    var pos: usize = 0;
-    var seg_start: usize = 0;
-    while (pos < text.len) {
-        var best_id: i32 = -1;
-        var best_len: usize = 0;
-        for (specials) |sp| {
-            const pl = sp.piece.len;
-            if (pl == 0 or pl <= best_len) continue;
-            if (pos + pl <= text.len and std.mem.eql(u8, text[pos..][0..pl], sp.piece)) {
-                best_id = sp.id;
-                best_len = pl;
-            }
-        }
-        if (best_id != -1) {
-            try gpt2EncodeSegment(ctx, text[seg_start..pos], &tokens, scratch.allocator(), arena.allocator());
-            try tokens.append(best_id);
-            pos += best_len;
-            seg_start = pos;
-        } else {
-            pos += 1;
-        }
-    }
-    try gpt2EncodeSegment(ctx, text[seg_start..], &tokens, scratch.allocator(), arena.allocator());
-
-    return tokens.toOwnedSlice();
-}
-
-//TODO GPT2-family pre-tokenizer (llamacpp: unicode_regex_split_custom_gpt2). Used by "gpt2"/"granite-docling"/etc.
-fn isGpt2Pre(pre: []const u8) bool {
-    const names = [_][]const u8{"modern-bert"};
-    for (names) |n| if (std.mem.eql(u8, pre, n)) return true;
-    return false;
-}
-
-//TODO LLAMA3 pre-tokenizer (llamacpp: unicode_regex_split_custom_llama3). Used by pre "lfm2"/"falcon-h1".
 fn isLlama3Pre(pre: []const u8) bool {
-    const names = [_][]const u8{"lfm2"};
+    const names = [_][]const u8{"lfm2"}; //FIXME: - llama3 pre-tokenizer (llamacpp: unicode_regex_split_custom_llama3); LFM3 uses ggml pre "lfm2".
     for (names) |n| if (std.mem.eql(u8, pre, n)) return true;
     return false;
 }
@@ -2150,11 +2007,8 @@ pub fn encodePrompt(ctx: *c.Context, chat_history: []const c.ChatMessage, alloca
 }
 
 pub fn encodeText(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
-    const config = ctx.config orelse return error.NoConfig;
     if (ctx.allocator) |persistent| {
         buildSortedVocab(ctx, persistent);
-        if (config.is_modernbert) ensureBpeRanks(ctx, persistent);
     }
-    if (config.is_modernbert) return gpt2Encode(ctx, text, allocator);
     return bpeEncode(ctx, text, allocator);
 }
