@@ -1,8 +1,3 @@
-//! A tiny stub command for the pipe/command tests: prints five labelled lines to stdout.
-//!
-//! Built by `scripts/build.sh`, deployed as `/tmp/stub_aarch64le` by `tests/test.sh`, and used
-//! as `oxtail -- /tmp/stub_aarch64le` / `swatcat -- /tmp/stub_aarch64le`.
-
 const std = @import("std");
 
 pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 4096 };

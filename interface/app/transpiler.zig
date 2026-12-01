@@ -1,56 +1,3 @@
-//! `.html` -> Zig transpiler: the authoring half of the substrate.
-//!
-//! ## Source language
-//!
-//! Plain HTML — a strict subset, so VS Code's built-in HTML support (highlighting,
-//! completion, bracket matching, auto-indent, Emmet, Ctrl+/) works with no plugin and
-//! the tag/attribute vocabulary comes from `.vscode/qnx-tui-html-data.json`:
-//!
-//! ```html
-//! <!-- HTML comments -->
-//! <column grow="1" padding="1" gap="1">
-//!   <text fg="#cdd6f4" grow="1">{title}</text>
-//!   <row gap="2" justify="end">
-//!     <text fg="#a6e3a1">ready</text>
-//!   </row>
-//! </column>
-//! ```
-//!
-//! * exactly one root element per file;
-//! * containers (`box` / `column` / `row` / `spacer`) hold child *elements*;
-//! * `<text>` holds *runs*: literal text and `{placeholder}` holes;
-//! * attribute values are **quoted** (`grow="1"`, `fg="#cdd6f4"`, `justify="end"`) or a
-//!   hole (`fg="{accent}"`) — unquoted values are rejected, which is what keeps the
-//!   sources valid HTML;
-//! * `<spacer></spacer>` and `<spacer/>` are both accepted (spacer has no children);
-//! * diagnostics carry a line number.
-//!
-//! ## Output
-//!
-//! A Zig module driving `app/dsl.zig` with real layout:
-//!
-//! ```zig
-//! pub const Args = struct { title: []const u8 };
-//! pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, a: std.mem.Allocator, args: Args, views: *Views) !dsl.Node { ... }
-//! ```
-//!
-//! `/column` and `/row` push a flex direction, `/spacer` grows, sizes accept
-//! cells/percent/auto, and paint goes through `fill`/`border`.
-//!
-//! Output is deterministic (no timestamps, first-use ordering preserved). scripts/build.sh
-//! regenerates it into `interface/build/` before each compile; nothing is committed.
-//!
-//! ## Command line
-//!
-//! The same file is the `transpile-ui` program build.sh runs:
-//!
-//!   transpile-ui [--out-dir <dir>] [--module <name>] <file.html>...
-//!
-//! It writes one .zig per input plus a `views.zig` index of them; `--out-dir` defaults to
-//! `build`. `--module` is the import specifier the generated code uses for the substrate: a
-//! *module name* rather than a relative path, because a file may not `@import` outside its
-//! own module's directory and the generated files live one level down.
-
 const std = @import("std");
 
 pub const Diagnostic = struct {
@@ -58,10 +5,6 @@ pub const Diagnostic = struct {
     col: u32 = 1,
     message: []const u8 = "",
 };
-
-// ---------------------------------------------------------------------------
-// syntax tree
-// ---------------------------------------------------------------------------
 
 pub const AttrValue = union(enum) {
     string: []const u8,
@@ -99,10 +42,6 @@ pub const Node = struct {
 pub const Document = struct {
     root: Node,
 };
-
-// ---------------------------------------------------------------------------
-// parser
-// ---------------------------------------------------------------------------
 
 fn isNameStart(c: u8) bool {
     return std.ascii.isAlphabetic(c) or c == '_';
@@ -147,7 +86,6 @@ const Parser = struct {
             switch (c) {
                 ' ', '\t', '\r', '\n' => _ = self.advance(),
                 '<' => {
-                    // `<!-- ... -->`
                     if (self.at(1) != '!' or self.at(2) != '-' or self.at(3) != '-') return;
                     _ = self.advance();
                     _ = self.advance();
@@ -203,8 +141,6 @@ const Parser = struct {
                 try buf.append(self.arena, ch);
             }
             const text = buf.items;
-            // A quoted value that is exactly one `{placeholder}` is a hole, so the
-            // HTML-valid `fg="{accent}"` form works.
             if (text.len >= 3 and text[0] == '{' and text[text.len - 1] == '}') {
                 const inner = text[1 .. text.len - 1];
                 var ok = isNameStart(inner[0]);
@@ -213,8 +149,6 @@ const Parser = struct {
             }
             return .{ .string = text };
         }
-        // HTML attribute values must be quoted; that is what keeps the sources valid HTML
-        // (and therefore editor-friendly). Bare tokens are deliberately not accepted.
         return self.fail("attribute values must be quoted, e.g. grow=\"1\"");
     }
 
@@ -258,8 +192,6 @@ const Parser = struct {
 
         if (self_closing) return .{ .tag = tag, .attrs = attrs.items, .line = line };
 
-        // `<spacer>` has no children. Accept HTML-style `<spacer></spacer>` as well as a
-        // bare `<spacer>`, so neither form needs the (HTML-invalid) self-closing slash.
         if (std.mem.eql(u8, tag, "spacer")) {
             self.skipTrivia();
             if (self.at(0) == '<' and self.at(1) == '/') {
@@ -312,7 +244,7 @@ const Parser = struct {
                 break;
             }
             const c = self.at(0).?;
-            if (c == '{' and self.at(1) == '{') { // escaped literal brace
+            if (c == '{' and self.at(1) == '{') {
                 _ = self.advance();
                 _ = self.advance();
                 try lit.append(self.arena, '{');
@@ -339,7 +271,6 @@ const Parser = struct {
         }
         if (lit.items.len != 0) try runs.append(self.arena, .{ .literal = lit.items });
 
-        // trim the outer whitespace that indentation in the source contributes
         if (runs.items.len != 0) {
             if (runs.items[0] == .literal) {
                 runs.items[0] = .{ .literal = std.mem.trimStart(u8, runs.items[0].literal, " \t\r\n") };
@@ -368,10 +299,6 @@ pub fn parse(arena: std.mem.Allocator, src: []const u8, diag: *Diagnostic) !Docu
     }
     return .{ .root = root };
 }
-
-// ---------------------------------------------------------------------------
-// element / attribute vocabulary
-// ---------------------------------------------------------------------------
 
 const ElementKind = enum { box, text, spacer };
 
@@ -443,7 +370,6 @@ const Emitter = struct {
     out: *std.ArrayList(u8),
     diag: *Diagnostic,
     args: std.ArrayList(Arg) = .empty,
-    /// `id="name"` attributes, in first-use order.
     views: std.ArrayList([]const u8) = .empty,
     next_var: u32 = 0,
     next_tmp: u32 = 0,
@@ -520,7 +446,6 @@ const Emitter = struct {
         };
     }
 
-    /// `border-style="rounded"`, or the OpenTUI index 0..3.
     fn borderStyleValue(self: *Emitter, value: AttrValue, line_no: u32) ![]const u8 {
         const names = [_][]const u8{ "single", "double", "rounded", "heavy" };
         const text = switch (value) {
@@ -604,8 +529,6 @@ const Emitter = struct {
             index_expr,
         }));
 
-        // `id="name"` publishes the handle on the generated `Views` struct, which is how
-        // a live view updates a node (e.g. a streaming transcript) without rebuilding.
         if (node.attr("id")) |a| {
             const name = switch (a.value) {
                 .string, .ident => |t| t,
@@ -622,7 +545,6 @@ const Emitter = struct {
             try self.line(try std.fmt.allocPrint(self.arena, "views.{s} = {s};", .{ name, id }));
         }
 
-        // Everything from here on may (or may not) reference `id`.
         const mark = self.out.items.len;
 
         const is_column = std.mem.eql(u8, node.tag, "column");
@@ -698,8 +620,6 @@ const Emitter = struct {
             _ = try self.emitNode(child, id, try std.fmt.allocPrint(self.arena, "{d}", .{i}), false);
         }
 
-        // Zig rejects an unused local, and a bare `<box/>` legitimately emits no call
-        // of its own, so discard the handle explicitly when nothing referenced it.
         if (!is_root and !mentions(self.out.items[mark..], id)) {
             try self.line(try std.fmt.allocPrint(self.arena, "_ = {s};", .{id}));
         }
@@ -733,7 +653,6 @@ const Emitter = struct {
             return;
         }
 
-        // mixed literal/placeholder runs: format the pieces on the fly
         self.uses_alloc = true;
         var fmt: std.ArrayList(u8) = .empty;
         var arglist: std.ArrayList(u8) = .empty;
@@ -763,7 +682,6 @@ const Emitter = struct {
     }
 };
 
-/// True when `name` appears in `haystack` as a whole token (so `n1` does not match `n10`).
 fn mentions(haystack: []const u8, name: []const u8) bool {
     var i: usize = 0;
     while (std.mem.indexOfPos(u8, haystack, i, name)) |p| {
@@ -797,23 +715,15 @@ fn zigEscape(arena: std.mem.Allocator, bytes: []const u8, for_format: bool) ![]c
     return buf.items;
 }
 
-// ---------------------------------------------------------------------------
-// top level
-// ---------------------------------------------------------------------------
-
 pub const Options = struct {
     source_name: []const u8 = "<stdin>",
-    /// Import specifier for the substrate. A *module name*, because a file may not
-    /// `@import` outside its own module's directory and generated files sit one level down.
     module_path: []const u8 = "dsl",
     fn_name: []const u8 = "build",
 };
 
-/// Emit `doc` as Zig source appended to `out`.
 pub fn emit(gpa: std.mem.Allocator, arena: std.mem.Allocator, doc: Document, options: Options, out: *std.ArrayList(u8), diag: *Diagnostic) !void {
     var e = Emitter{ .gpa = gpa, .arena = arena, .out = out, .diag = diag };
 
-    // The body is emitted first because the header needs the final parameter list.
     var body: std.ArrayList(u8) = .empty;
     defer body.deinit(gpa);
     e.out = &body;
@@ -861,7 +771,6 @@ pub fn emit(gpa: std.mem.Allocator, arena: std.mem.Allocator, doc: Document, opt
     try out.appendSlice(gpa, "    return n0;\n}\n");
 }
 
-/// Parse and emit in one step. `gpa` owns `out` (call `out.deinit(gpa)`).
 pub fn transpile(gpa: std.mem.Allocator, src: []const u8, options: Options, out: *std.ArrayList(u8), diag: *Diagnostic) !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -869,10 +778,6 @@ pub fn transpile(gpa: std.mem.Allocator, src: []const u8, options: Options, out:
     const doc = try parse(arena, src, diag);
     try emit(gpa, arena, doc, options, out, diag);
 }
-
-// ---------------------------------------------------------------------------
-// command line (the `transpile-ui` program)
-// ---------------------------------------------------------------------------
 
 fn toStderr(io: std.Io, bytes: []const u8) void {
     std.Io.File.stderr().writeStreamingAll(io, bytes) catch {};
@@ -915,8 +820,6 @@ pub fn main(init: std.process.Init) !void {
 
     cwd.createDirPath(io, out_dir) catch {};
 
-    // The index module is generated too: callers must import it because a file may not
-    // `@import` outside its own module directory, and the generated views sit in `out_dir`.
     var index: std.ArrayList(u8) = .empty;
     defer index.deinit(gpa);
     index.appendSlice(gpa, "//! Generated index of the .html views -- do not edit.\n") catch {};
@@ -947,7 +850,6 @@ pub fn main(init: std.process.Init) !void {
         const out_path = try std.fmt.allocPrint(gpa, "{s}/{s}.zig", .{ out_dir, stem });
         defer gpa.free(out_path);
 
-        // `pub const tool_call = @import("tool_call.zig");` — dash -> underscore.
         const ident = try gpa.dupe(u8, stem);
         defer gpa.free(ident);
         for (ident) |*c| {

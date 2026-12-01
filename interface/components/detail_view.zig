@@ -1,9 +1,3 @@
-//! `detail_view` — drill-down detail: metadata, a body with headings rendered in cycling
-//! colours + markdown runs, and a transcript.
-//!
-//! Port of Queen's `components/detail-view.tsx`, minus speaker inference (text-only
-//! diarization is out of scope): transcript lines use their given speaker.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const key_value = @import("key_value.zig");
@@ -20,9 +14,7 @@ pub const Detail = struct {
 
 pub const Options = struct {
     detail: Detail,
-    /// Six heading colours (Queen: accent, info, success, warning, error, secondary).
     heading_colors: []const dsl.Color,
-    /// Speaker colours (Queen: success, warning, info).
     speaker_colors: []const dsl.Color,
     key_fg: dsl.Color,
     value_fg: dsl.Color,
@@ -114,7 +106,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         try g.setFlexDirection(tcol, .column);
         try g.setMargin(tcol, .top, 1);
         for (lines, 0..) |line, i| {
-            // colour by first-appearance order of the speaker
             var idx: usize = 0;
             var seen: usize = 0;
             for (lines) |l| {

@@ -1,5 +1,3 @@
-//! `theme-purple.ts` — Queen's `defaultTheme` (name "purple").
-
 const theme = @import("theme.zig");
 
 pub const purple: theme.Theme = .{

@@ -1,9 +1,3 @@
-//! `chart_panel` — a bordered panel that centres its chart child.
-//! Port of Queen's `interface/chart-panel.tsx`.
-//!
-//! Queen passes `children`; here `build` returns both the panel and the inner content
-//! node, so the caller draws the chart into `.content`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -25,7 +19,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, o: Options) !Nodes {
     try g.border(panel, o.border, 15, .rounded);
     try g.setPadding(panel, .horizontal, 1);
 
-    // Title (the substrate has no border-title yet, so it is the first body line).
     const title = try g.node(.text, panel, 0);
     try g.setFgText(title, o.title, o.title_color);
 

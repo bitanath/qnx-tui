@@ -1,5 +1,3 @@
-//! `commands_modal` — command reference list. Port of Queen's `interface/commands-modal.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const components = @import("components");

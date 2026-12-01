@@ -254,7 +254,6 @@ pub fn parseGGUF(allocator: std.mem.Allocator, data: []const u8) !c.GGUFMetadata
                     gguf.vocab_sparse_cum = sparse_cum;
                     gguf.vocab_sparse_step = @intCast(sparse_step);
                 } else if (std.mem.eql(u8, key, "general.tags")) {
-                    // System One decision models advertise themselves with the "decision-model" tag.
                     var q = rs.pos;
                     for (0..arr_len) |_| {
                         const slen: usize = @intCast(std.mem.readInt(u64, data[q..][0..8], .little));
@@ -449,20 +448,18 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
         layer.wk = loadQuantHelper(ctx, prefix, "attn_k.weight", kv_dim, config.dim, tensors, base_offset);
         layer.wv = loadQuantHelper(ctx, prefix, "attn_v.weight", kv_dim, config.dim, tensors, base_offset);
         layer.wo = loadQuantHelper(ctx, prefix, "attn_output.weight", config.dim, q_dim, tensors, base_offset);
-    
+
         const ffn = config.hidden_dim;
         layer.w1 = loadQuantHelper(ctx, prefix, "ffn_gate.weight", ffn, config.dim, tensors, base_offset);
         layer.w2 = loadQuantHelper(ctx, prefix, "ffn_down.weight", config.dim, ffn, tensors, base_offset);
         layer.w3 = loadQuantHelper(ctx, prefix, "ffn_up.weight", ffn, config.dim, tensors, base_offset);
 
         if (config.is_modernbert) {
-            // fused QKV; ffn_up carries the GeGLU gate and value pair, so twice the hidden width
             layer.wq = loadQuantHelper(ctx, prefix, "attn_qkv.weight", 3 * config.dim, config.dim, tensors, base_offset);
             layer.wo = loadQuantHelper(ctx, prefix, "attn_output.weight", config.dim, config.dim, tensors, base_offset);
             layer.w1 = loadQuantHelper(ctx, prefix, "ffn_up.weight", 2 * config.hidden_dim, config.dim, tensors, base_offset);
             layer.w2 = loadQuantHelper(ctx, prefix, "ffn_down.weight", config.dim, config.hidden_dim, tensors, base_offset);
         }
-
 
         if (config.is_qwen35) {
             layer.rms_ffn_weight = loadFloatHelper(ctx, prefix, "post_attention_norm.weight", tensors, base_offset, allocator);
@@ -501,14 +498,11 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
                     layer.attn_gate = loadQuantHelper(ctx, prefix, "attn_gate.weight", config.n_heads, config.dim, tensors, base_offset);
                 }
             } else {
-                // Double-gated short convolution block.
                 layer.ssm_conv1d_w = loadFloatHelper(ctx, prefix, "shortconv.conv.weight", tensors, base_offset, allocator);
                 layer.ssm_in = loadQuantHelper(ctx, prefix, "shortconv.in_proj.weight", 3 * config.dim, config.dim, tensors, base_offset);
                 layer.ssm_out = loadQuantHelper(ctx, prefix, "shortconv.out_proj.weight", config.dim, config.dim, tensors, base_offset);
             }
         }
-
-
 
         layers[l] = layer;
     }
@@ -608,7 +602,6 @@ fn createRunState(config: *c.Config, ctx_top_k: i32, allocator: std.mem.Allocato
         rope_freqs[i] = @floatCast(1.0 / std.math.pow(f64, config.rope_theta, exp));
     }
 
-    // NOTE a noncausal decision batch can hold the whole prompt, so the RoPE panel covers BATCH_MAX, not the generation chunk.
     const rope_scratch_size = c.BATCH_MAX * rope_size;
     const rope_cos_all = try allocator.alloc(f32, rope_scratch_size);
     const rope_sin_all = try allocator.alloc(f32, rope_scratch_size);
@@ -697,7 +690,6 @@ fn createRunState(config: *c.Config, ctx_top_k: i32, allocator: std.mem.Allocato
 
         gdn_state = try allocator.alloc(?[]f32, config.n_layers);
         gdn_conv_state = try allocator.alloc(?[]f32, config.n_layers);
-        // Full-attention layers carry no GDN state; the slots must be null, not undefined.
         @memset(gdn_state, null);
         @memset(gdn_conv_state, null);
         for (0..config.n_layers) |l| {
@@ -735,7 +727,6 @@ fn createRunState(config: *c.Config, ctx_top_k: i32, allocator: std.mem.Allocato
         ssm_y_buf = try allocator.alloc(f32, config.dim);
     }
 
-
     const g4_key_cache: ?[]u8 = null;
     const g4_value_cache: ?[]u8 = null;
     const g4_kv_offset: []usize = &.{};
@@ -745,7 +736,6 @@ fn createRunState(config: *c.Config, ctx_top_k: i32, allocator: std.mem.Allocato
     const g4_ple_cur: ?[]f32 = null;
     const g4_ple_proj: ?[]f32 = null;
     const g4_ple_gate: ?[]f32 = null;
-
 
     // FIXME Size the top-k scratch to the full vocab so any runtime top_k is safe.
     _ = ctx_top_k;
@@ -870,9 +860,7 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     const is_modernbert = std.mem.eql(u8, arch, "modern-bert");
     const meta_prefix = arch;
 
-    // qnx-tui supports LFM (lfm3), Qwen (qwen35) and the System One decider (modern-bert) only.
     if (!(is_qwen35 or is_lfm3 or is_modernbert)) return error.UnsupportedArchitecture;
-
 
     if (on_progress) |cb| cb("Loaded model now progressing...");
 
@@ -922,8 +910,6 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     };
 
     if (ctx.context_size > 0) {
-        // const cs = ctx.context_size;
-        // config.seq_len = if (config.seq_len < cs) config.seq_len else cs;
         config.seq_len = ctx.context_size; //FIXME we defer to the full value on context len, not on anything in the GGUF
     }
 
@@ -946,9 +932,7 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     };
 
     if (is_modernbert) config.is_modernbert = true;
-    // NOTE fast kernel (fp16 + poly-exp) is not bit-identical; keep the exact f32 path for our models.
     config.fast_kernel = false;
-
 
     if (is_qwen35) {
         config.is_qwen35 = true;
@@ -1014,7 +998,6 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
         config.lfm3_is_swa = is_swa;
     }
 
-
     //FIXME: - Default decoding params: llama honors these GGUF keys as server defaults; mirror them.
     if (gguf.number_meta.get("general.sampling.temp")) |x| config.samp_temp = x;
     if (gguf.number_meta.get("general.sampling.top_k")) |x| config.samp_top_k = @intFromFloat(x);
@@ -1022,8 +1005,6 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     if (gguf.number_meta.get("general.sampling.min_p")) |x| config.samp_min_p = x;
     if (gguf.number_meta.get("general.sampling.penalty_last_n")) |x| config.samp_penalty_last_n = @intFromFloat(x);
     if (gguf.number_meta.get("general.sampling.penalty_repeat")) |x| config.samp_penalty_repeat = x;
-
-
 
     if (is_qwen35) {
         config.ssm_d_conv = blk: {
@@ -1056,11 +1037,7 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     if (config.head_dim == 0) config.head_dim = config.dim / config.n_heads;
     if (config.n_rot == 0) config.n_rot = config.head_dim;
 
-    // System One decision models carry a dense 255-way readout head instead of a tied LM head;
-    // their full-attention layers read the whole prompt (GLiDE/Qwen3.5 decision checkpoints).
     config.decision_noncausal = gguf.tensors.get("cls.output.weight") != null;
-    // A decision model is one tagged "decision-model" (GLiDE, KnowLine, nano); also accept the
-    // structural markers so an untagged checkpoint still routes to the decision path.
     config.is_decision = gguf.is_decision or config.is_modernbert or config.decision_noncausal;
     config.model_name = gguf.string_meta.get("general.name") orelse "";
 

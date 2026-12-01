@@ -1,5 +1,3 @@
-//! Port of Queen's `tui/src/utils/table-spec.ts` — the shared table shape.
-
 const std = @import("std");
 
 pub const Align = enum { left, right, center };

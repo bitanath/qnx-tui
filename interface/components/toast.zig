@@ -1,8 +1,3 @@
-//! `toast` — a transient notice with a countdown bar.
-//!
-//! Port of Queen's `components/toast.tsx`. The countdown timer is not driven here (no event
-//! loop yet); the caller passes the remaining time, so the render is deterministic.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -22,14 +17,11 @@ pub const bar_width: usize = 20;
 pub const Options = struct {
     message: []const u8,
     variant: Variant = .info,
-    /// Variant colour (Queen: success/error/warning/info).
     color: dsl.Color,
     fg: dsl.Color,
-    /// Queen uses `theme.colors.muted` for the remaining-seconds text.
     muted_fg: dsl.Color,
     bg: dsl.Color,
     icon: ?[]const u8 = null,
-    /// Milliseconds left before dismissal (Queen counts down from `duration`).
     remaining_ms: u64 = 3000,
     duration_ms: u64 = 3000,
 };
@@ -62,8 +54,8 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     const filled: usize = @intFromFloat(@max(0.0, @min(@as(f64, @floatFromInt(bar_width)), filled_f)));
 
     var bar: std.ArrayList(u8) = .empty;
-    for (0..filled) |_| try bar.appendSlice(arena, "\u{2588}"); // █
-    for (0..(bar_width - filled)) |_| try bar.appendSlice(arena, "\u{2591}"); // ░
+    for (0..filled) |_| try bar.appendSlice(arena, "\u{2588}");
+    for (0..(bar_width - filled)) |_| try bar.appendSlice(arena, "\u{2591}");
     const bar_text = try g.node(.text, bottom, 0);
     try g.setFgText(bar_text, bar.items, o.color);
 

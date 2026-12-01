@@ -1,5 +1,3 @@
-//! `theme-gruvbox.ts`.
-
 const theme = @import("theme.zig");
 
 pub const gruvbox: theme.Theme = .{

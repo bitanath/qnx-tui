@@ -1,6 +1,3 @@
-//! The OpenTUI scene wrapper both `main.zig` (one-shot renders) and `session.zig` (the
-//! interactive TUI) build on.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const terminal = @import("terminal");
@@ -42,14 +39,12 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, size: Size) !Scene {
     };
 }
 
-/// A root whose children stretch, so `grow="1"` panes get a real width.
 pub fn root(g: *dsl.Ui) !dsl.Node {
     const node = try g.node(.root, null, 0);
-    try g.style(node, 0, 4, 0, 0, 4, 0); // alignItems = stretch
+    try g.style(node, 0, 4, 0, 0, 4, 0);
     return node;
 }
 
-/// Render one frame into `gpa`-owned bytes (caller frees).
 pub fn renderFrame(scene: *Scene, arena: std.mem.Allocator, background: dsl.Color) []const u8 {
     var sink = dsl.MemorySink.init(arena);
     _ = scene.g.render(background, &sink) catch return "";

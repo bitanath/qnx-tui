@@ -1,6 +1,3 @@
-//! `grouped_bars` — grouped horizontal bars, one row per group.
-//! Port of Queen's `interface/grouped-bars.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const width = @import("width");
@@ -59,8 +56,8 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
             const filled: usize = @intFromFloat(@round((@abs(value) / max) * @as(f64, @floatFromInt(bar_w))));
             var run: std.ArrayList(u8) = .empty;
             try run.append(arena, ' ');
-            for (0..filled) |_| try run.appendSlice(arena, if (value >= 0) "\u{2588}" else "\u{2592}"); // █ / ▒
-            for (0..(bar_w -| filled)) |_| try run.appendSlice(arena, "\u{2591}"); // ░
+            for (0..filled) |_| try run.appendSlice(arena, if (value >= 0) "\u{2588}" else "\u{2592}");
+            for (0..(bar_w -| filled)) |_| try run.appendSlice(arena, "\u{2591}");
             const start = bytes.items.len;
             try bytes.appendSlice(arena, run.items);
             try chunks.append(arena, .{ .byte_count = @intCast(bytes.items.len - start), .foreground = color });

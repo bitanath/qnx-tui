@@ -1,10 +1,3 @@
-//! `toaster` — the toast host.
-//!
-//! Port of Queen's `interface/toaster.tsx`. Queen pins the active toast absolutely to the
-//! top-right with a z-index above the modal layer; the substrate has no absolute
-//! positioning yet, so this renders the toast inline. The host/`useToast` state machine is
-//! React-specific and does not apply here.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const components = @import("components");

@@ -14,14 +14,10 @@ const embedded: []const u8 = if (!build_opts.hostModel) @embedFile(build_opts.mo
 var host_model: ?[]const u8 = null;
 
 pub const std_options: std.Options = .{
-    // QNX pages are 4096 (std has no `other` default)
     .page_size_min = 4096,
     .page_size_max = 4096,
 };
 
-// The comptime kernel selection, exposed so the product can report it: a bare `aarch64-other`
-// build turns all three off and silently compiles only the portable GEMM fallbacks. Keep these
-// in step with `mats.has_dotprod`, `i8mm.has_i8mm` and `ops`' fullfp16 check.
 pub const has_dotprod = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .dotprod);
 pub const has_i8mm = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .i8mm);
 pub const has_fullfp16 = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .fullfp16);
@@ -57,7 +53,6 @@ const Model = struct {
 fn createModel(system_prompt: []const u8, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) !*Model {
     const model = try c.heap.create(Model);
     model.* = .{
-        // NOTE c.heap, not page_allocator: see constants.zig.
         .arena = std.heap.ArenaAllocator.init(c.heap),
         .ctx = .{},
         .load_ns = 0,
@@ -77,7 +72,6 @@ fn createModel(system_prompt: []const u8, max_tokens: i32, temperature: f64, top
         .top_k = top_k,
     }, modelData(), null, null, model.arena.allocator());
     model.load_ns = c.nowNs() -| start;
-    // Build-time policy: thinking off for both models (see build_opts / constants.Config.think).
     if (model.ctx.config) |cfg| cfg.think = build_opts.think;
     return model;
 }
@@ -86,10 +80,6 @@ fn destroyModel(model: *Model) void {
     model.arena.deinit();
     c.heap.destroy(model);
 }
-
-
-
-
 
 pub export fn free_string(s: [*:0]u8) void {
     const len = std.mem.len(s);
@@ -106,11 +96,9 @@ pub export fn model_create_ex(system_prompt: [*:0]const u8, max_tokens: i32, tem
     return model;
 }
 
-// NOTE host-provided GGUF bytes (used before model_create on hosts with no embedded model).
 pub export fn model_set_data(ptr: [*]const u8, len: usize) void {
     host_model = ptr[0..len];
 }
-
 
 pub export fn model_set_params(handle: ?*Model, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) void {
     const model = handle orelse return;
@@ -130,7 +118,7 @@ pub export fn model_set_sampling(handle: ?*Model, repeat_penalty: f64, penalty_l
 
 pub export fn model_set_threads(handle: ?*Model, n_threads: u32) void {
     const model = handle orelse return;
-    if (n_threads > 0) model.ctx.n_threads = n_threads; // 0 keeps the architecture's auto default
+    if (n_threads > 0) model.ctx.n_threads = n_threads;
 }
 
 pub export fn model_set_think(handle: ?*Model, on: bool) void {
@@ -141,9 +129,6 @@ pub export fn model_set_think(handle: ?*Model, on: bool) void {
 pub export fn model_thread_count() usize {
     return hyper.defaultThreads();
 }
-
-
-
 
 pub export fn model_free(handle: ?*Model) void {
     const model = handle orelse return;
@@ -176,11 +161,6 @@ pub export fn model_capture_stop(handle: ?*Model, layer: i32) void {
 }
 
 // MARK: - Intermediate-feature capture for embeddings / RSD (retrieval + diff).
-// `model_features` runs a capture-only prefill (early-exit at layer_hi) and
-// returns per-token `res_ffn` vectors. With `per_layer != 0` the output is a
-// (layer_hi-layer_lo+1, n_tokens, dim) stack, otherwise it is mean-averaged over
-// [layer_lo, layer_hi]. No LM head is evaluated and layers above layer_hi never
-// run, so this is a partial forward.
 
 var feat_out: ?[*]f32 = null;
 var feat_dim: usize = 0;
@@ -363,7 +343,6 @@ pub export fn model_n_layers(handle: ?*Model) usize {
     return s.n_layers;
 }
 
-// System One: one forward pass over a rendered prompt, a probability per option in `out_probs`.
 pub export fn model_decision_score(handle: ?*Model, prompt: [*:0]const u8, n_options: usize, temperature: f32, out_probs: [*]f32) i32 {
     const model = handle orelse return -1;
     if (n_options == 0) return 0;
@@ -371,8 +350,6 @@ pub export fn model_decision_score(handle: ?*Model, prompt: [*:0]const u8, n_opt
     return @intCast(n_options);
 }
 
-// The model's GGUF general.name (pointer + length; empty for a null handle). Lets callers label
-// a run from the artifact itself, with no sidecar file.
 pub export fn model_name(handle: ?*Model) [*]const u8 {
     const model = handle orelse return "";
     const cfg = model.ctx.config orelse return "";
@@ -385,7 +362,6 @@ pub export fn model_name_len(handle: ?*Model) usize {
     return cfg.model_name.len;
 }
 
-// True when the loaded model is a System One decision model (GGUF tagged "decision-model").
 pub export fn model_is_decision(handle: ?*Model) bool {
     const model = handle orelse return false;
     const cfg = model.ctx.config orelse return false;
@@ -402,7 +378,7 @@ pub export fn model_decision(handle: ?*Model, request_json: [*:0]const u8, out_p
     return @intCast(n);
 }
 
-pub export fn elthur_kernel_selfcheck() i32 {
+pub export fn agents_kernel_selfcheck() i32 {
     return mats.kernelSelfcheck();
 }
 
@@ -520,5 +496,3 @@ pub export fn stream_generation_nanoseconds(handle: ?*Session) u64 {
 pub export fn stream_hit_length_limit(handle: ?*Session) bool {
     return stream.hitLengthLimit(handle);
 }
-
-

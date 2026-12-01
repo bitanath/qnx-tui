@@ -1,8 +1,3 @@
-//! `table` — a full-width bordered table with a header rule.
-//!
-//! Port of Queen's `components/table.tsx` (the static, non-keyboard variant). Column
-//! widths come from `table_format.fitWidths`; cell padding uses display columns.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const tf = @import("table_format");
@@ -43,7 +38,6 @@ fn addText(g: *dsl.Ui, parent: dsl.Node, index: u32, bytes: []const u8, fg: dsl.
     }
 }
 
-/// One horizontal skeleton row: `left`, then alternating line/cross, then `right`.
 fn skeletonRow(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, widths: []const usize, c: Chars, color: dsl.Color) !void {
     const row = try g.node(.box, parent, index);
     try g.setFlexDirection(row, .row);
@@ -65,7 +59,6 @@ fn skeletonRow(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocato
     try addText(g, row, child, c.right, color, false);
 }
 
-/// One cell row: `left`, then padded cells separated by `cross`, then `right`.
 fn cellRow(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, widths: []const usize, cells: []const []const u8, aligns: []const Align, c: Chars, border_color: dsl.Color, text_color: dsl.Color, bold: bool) !void {
     const row = try g.node(.box, parent, index);
     try g.setFlexDirection(row, .row);

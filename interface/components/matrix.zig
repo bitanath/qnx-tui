@@ -1,8 +1,3 @@
-//! `matrix` — a signed-value grid (correlations, deltas) with per-cell colour.
-//!
-//! Port of Queen's `components/matrix.tsx`. Each row is one text node made of styled runs
-//! (label, then cells), which is what `dsl.setStyledText` is for.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const width = @import("width");
@@ -23,7 +18,6 @@ pub const Options = struct {
 
 pub const Layout = struct { lw: usize, cell_w: usize, width: usize };
 
-/// `matrixLayout`: label column width, per-cell width, total width.
 pub fn matrixLayout(row_labels: []const []const u8, col_labels: []const []const u8, total_width: usize, label_width: ?usize) Layout {
     const lw = label_width orelse blk: {
         var m: usize = 4;
@@ -37,7 +31,6 @@ pub fn matrixLayout(row_labels: []const []const u8, col_labels: []const []const 
     return .{ .lw = lw, .cell_w = cell_w, .width = lw + cols * cell_w };
 }
 
-/// `fmt(v)`: `(+|-)` then `Math.abs(v).toFixed(2)` with a leading `0` dropped.
 fn fmt(arena: std.mem.Allocator, v: f64) ![]u8 {
     const abs = @abs(v);
     const raw = try std.fmt.allocPrint(arena, "{d:.2}", .{abs});
@@ -45,7 +38,6 @@ fn fmt(arena: std.mem.Allocator, v: f64) ![]u8 {
     return std.fmt.allocPrint(arena, "{s}{s}", .{ if (v >= 0) "+" else "-", trimmed });
 }
 
-/// Accumulates a text node's runs.
 const Runs = struct {
     bytes: std.ArrayList(u8) = .empty,
     chunks: std.ArrayList(dsl.StyledTextChunk) = .empty,
@@ -78,7 +70,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }.f;
 
-    // header row
     {
         const header = try g.node(.text, col, 0);
         var runs: Runs = .{};
@@ -95,7 +86,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         try runs.apply(g, header);
     }
 
-    // value rows
     for (o.row_labels, 0..) |label, r| {
         const row = try g.node(.text, col, @intCast(r + 1));
         var runs: Runs = .{};
@@ -108,7 +98,7 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
             const content = if (o.show_values)
                 try fmt(arena, v)
             else
-                (if (@abs(v) >= 0.3) "\u{2588}" else "\u{2592}"); // █ / ▒
+                (if (@abs(v) >= 0.3) "\u{2588}" else "\u{2592}");
             const cell = try width.padDisplay(arena, content, layout.cell_w, .center);
             try runs.add(arena, cell, fg, attrs);
         }

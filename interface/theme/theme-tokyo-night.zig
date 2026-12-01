@@ -1,5 +1,3 @@
-//! `theme-tokyo-night.ts`.
-
 const theme = @import("theme.zig");
 
 pub const tokyo_night: theme.Theme = .{

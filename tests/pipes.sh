@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
-# Piped-input / command-output tests for the apps, on the QNX guest.
-#
-#   ./tests/pipes.sh
-#
-# Deploys `stub_aarch64le` (a tiny 5-line printer, built by scripts/build.sh) and drives both
-# apps through their input sources and plain (piped) output — sequentially, to fit the guest
-# disk (oxtail alone is ~3 GB).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/interface/build/bin"
-KEY="${QNX_KEY:-$HOME/.qnx_workspace/qemu-key}"
+KEY="${QNX_KEY:-${QNX_ROOT:-$HOME/.qnx/qnx-env}/key/qemu-key}"
 PORT="${QNX_PORT:-2222}"
 HOST="${QNX_HOST:-root@127.0.0.1}"
 
@@ -46,7 +39,6 @@ step "deploy stub"
 [ -x "$BIN/stub_aarch64le" ] || { printf 'error: missing %s — run scripts/build.sh\n' "$BIN/stub_aarch64le" >&2; exit 1; }
 scp "${SCP[@]}" "$BIN/stub_aarch64le" "$HOST:/tmp/stub_aarch64le" >/dev/null
 
-# ---------------------------------------------------------------------------
 step "oxtail (Qwen): piped stdin + command"
 out=$(printf 'alpha\nbeta\ngamma\n' | "$ROOT/scripts/run.sh" oxtail 2>/dev/null)
 check "oxtail stdin: line present" "$out" "alpha"
@@ -63,7 +55,6 @@ check_no_ansi "oxtail --csv -" "$out"
 
 guest 'rm -f /tmp/oxtail_aarch64le' >/dev/null
 
-# ---------------------------------------------------------------------------
 step "swatcat (LFM): piped stdin + command"
 out=$(printf 'hello pipe\nsecond line\n' | "$ROOT/scripts/run.sh" swatcat 2>/dev/null)
 check "swatcat stdin: line present" "$out" "hello pipe"

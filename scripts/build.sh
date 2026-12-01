@@ -1,40 +1,13 @@
 #!/usr/bin/env bash
-# qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
-#
-#   ./scripts/build.sh [--app oxtail|swatcat] [--model LFM|Qwen]
-#
-# Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (oxtail,
-# swatcat). Each gets its OWN GGUF **baked into the executable**:
-#
-#   qnx-tui  framework smoke test          --model (default LFM)
-#   swatcat  viewer + --doc + --tui        LFM
-#   oxtail   tailer + --csv                Qwen
-#
-# `--app NAME` builds only that app (and skips the framework binary); `--model` overrides
-# the framework binary's model only — the apps keep their fixed models. Neither flag
-# downloads anything: scripts/download.sh does that.
-#
-# Cleans everything it generated last time, then:
-#   1. provisions the QNX-patched Zig std            -> libraries/zig-lib
-#   2. transpiles apps/<name>/views/*.html            -> interface/build/<name>/*.zig
-#   3. builds the Unicode tables OpenTUI needs       -> libraries/opentui/.../z_tables.zig
-#   4. compiles the Zig objects for aarch64-other     -> interface/build/obj
-#   5. qcc-links them inside the qnx-qsc container    -> interface/build/bin
-#   6. appends each GGUF + ELTHBLOB trailer           -> self-contained executables
-#   7. removes what only the build needed
-#
-# Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final link.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 usage() { printf 'usage: %s [--app oxtail|swatcat] [--model LFM|Qwen]\n' "$0" >&2; exit 2; }
 
-# The apps live under apps/; each has its own default model (swatcat=LFM, oxtail=Qwen).
 APP_NAMES=(oxtail swatcat)
 app_model() { case "$1" in oxtail) printf 'Qwen' ;; swatcat) printf 'LFM' ;; *) printf 'LFM' ;; esac; }
 
-# model_fields <LFM|Qwen> -> "Name file guest"
 model_fields() {
   case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
     LFM)  printf 'LFM LFM3-1.7B-Q5_K_M.gguf /tmp/lfm3.gguf' ;;
@@ -54,7 +27,35 @@ while [ $# -gt 0 ]; do
     --model)
       [ $# -ge 2 ] || usage
       MODEL="$2"; shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)
+      cat <<'USAGE'
+qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
+
+  ./scripts/build.sh [--app oxtail|swatcat] [--model LFM|Qwen]
+
+Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (oxtail,
+swatcat). Each gets its OWN GGUF **baked into the executable**:
+
+  qnx-tui  framework smoke test          --model (default LFM)
+  swatcat  viewer + --doc + --tui        LFM
+  oxtail   tailer + --csv                Qwen
+
+`--app NAME` builds only that app (and skips the framework binary); `--model` overrides
+the framework binary's model only — the apps keep their fixed models. Neither flag
+downloads anything: scripts/download.sh does that.
+
+Cleans everything it generated last time, then:
+  1. provisions the QNX-patched Zig std            -> libraries/zig-lib
+  2. transpiles apps/<name>/views/*.html           -> interface/build/<name>/*.zig
+  3. builds the Unicode tables OpenTUI needs       -> libraries/opentui/.../z_tables.zig
+  4. compiles the Zig objects for aarch64-other    -> interface/build/obj
+  5. qcc-links them inside the qnx-qsc container   -> interface/build/bin
+  6. appends each GGUF + ELTHBLOB trailer          -> self-contained executables
+  7. removes what only the build needed
+
+Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final link.
+USAGE
+      exit 0 ;;
     *) usage ;;
   esac
 done
@@ -63,7 +64,6 @@ for a in "${APPS[@]}"; do
   printf '%s\n' "${APP_NAMES[@]}" | grep -qx "$a" || { printf 'error: unknown app %s\n' "$a" >&2; usage; }
 done
 
-# The framework binary's model; exactly two ship.
 case "$(printf '%s' "$MODEL" | tr '[:lower:]' '[:upper:]')" in
   LFM) MODEL="LFM" ;; QWEN) MODEL="Qwen" ;;
   *) printf 'error: --model takes LFM or Qwen (got %s)\n' "$MODEL" >&2; usage ;;
@@ -79,48 +79,33 @@ ZLIB="$ROOT/libraries/zig-lib"   # provisioned (never committed)
 ARCH="aarch64le"
 ZIG_ARCH="aarch64"
 QCC_V="gcc_ntoaarch64le"
-# CPU features for the cross-compile. The engine picks its integer GEMM kernels at comptime from
-# `builtin.cpu.features` (`kints.has_dotprod`, `i8mm.has_i8mm`, `ops.fullfp16`), and a bare
-# `aarch64-other` target is `generic` — all three OFF, so only the portable fallback is compiled
-# in (~3x slower prefill, ~1.5x decode). Enable exactly those on the generic baseline: not
-# `native`, not an Apple model, so the build stays as portable as it can while keeping the
-# kernels. Override with QNX_TUI_MCPU (e.g. drop i8mm for an ARMv8.2 guest).
 MCPU="${QNX_TUI_MCPU:-generic+dotprod+i8mm+fullfp16}"
-SDP="${QNX_SDP:-$HOME/.qnx800}"
+SDP="${QNX_SDP:-${QNX_ROOT:-$HOME/.qnx/qnx-env}/sdp}"
 SDP_C="$(printf '%s' "$SDP" | sed -E 's|^/Users/|/home/|')"
 
 step() { printf '\n== [%s] %s ==\n' "$1" "$2"; }
 hostpath() { printf '%s' "$1" | sed -E 's|^/Users/|/home/|'; }
 
-# write_model_zig <path> <name> <file> <guest>
 write_model_zig() {
   cat > "$1" <<EOF
-//! Generated by scripts/build.sh -- do not edit.
-/// Display name, e.g. in the view headers.
 pub const name = "$2";
-/// The GGUF in the repo root that scripts/download.sh fetches.
 pub const host_file = "$3";
-/// Where run.sh puts it on the guest, and the binary's default \$ELTHUR_MODEL.
 pub const guest_path = "$4";
 EOF
 }
 
-# ---------------------------------------------------------------------------
 step 1/8 "clean: removing whatever a previous build generated"
-# Keep interface/build/bin: if this build fails, the last good binaries are still there to run.
 rm -rf "$B/obj" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
 for n in "${APP_NAMES[@]}"; do rm -rf "$B/$n"; done
 mkdir -p "$B" "$B/obj" "$B/bin"
 echo "   cleared objects, generated views, libraries/zig-lib, uucode tables (bin/ kept)"
 
-# The framework binary's model choice is a build-time constant (name + default GGUF paths).
 write_model_zig "$B/model.zig" "$MODEL_NAME" "$MODEL_FILE" "$MODEL_GUEST"
 echo "   framework model: $MODEL_NAME ($MODEL_FILE -> $MODEL_GUEST)"
 for n in "${APPS[@]}"; do
   echo "   app $n model: $(app_model "$n")"
 done
 
-# ---------------------------------------------------------------------------
 step 2/8 "provision the QNX-patched Zig std -> libraries/zig-lib"
 STD_DIR="$(zig env | sed -n 's/.*\.std_dir = "\([^"]*\)".*/\1/p')"
 if [ -z "$STD_DIR" ] || [ ! -d "$STD_DIR" ]; then
@@ -132,11 +117,8 @@ rm -f "$ZLIB/.DS_Store"
 ( cd "$ZLIB" && patch -p1 --quiet < "$ROOT/zig-qnx.patch" )
 echo "   $(grep -c '^@@' "$ROOT/zig-qnx.patch") hunks applied"
 
-# ---------------------------------------------------------------------------
 step 3/8 "transpile the views -> interface/build/<app>/"
 zig build-exe -femit-bin="$B/transpile-ui" -Mroot="$ROOT/interface/app/transpiler.zig"
-# Each app transpiles its own views/ into its build directory (its own views.zig index). The
-# framework host renders nothing (main.zig is a model smoke test), so it has no views.
 for n in "${APPS[@]}"; do
   mkdir -p "$B/$n"
   "$B/transpile-ui" --out-dir "$B/$n" --module dsl "$ROOT"/apps/"$n"/views/*.html
@@ -144,10 +126,7 @@ done
 rm -f "$B/transpile-ui" "$B/transpile-ui.o"
 ls -1 "$B"/*/*.zig | sed 's|.*/interface/build/|   |'
 
-# ---------------------------------------------------------------------------
 step 4/8 "build OpenTUI's Unicode tables"
-# Mirrors uucode's own build.zig wiring: every sibling is a *named* module, because a file
-# may not belong to two modules. --force-llvm: its self-hosted backend is unreliable here.
 zig build-exe -fllvm \
   --dep build_config --dep config.zig --dep storage.zig --dep types.zig \
   -Mroot="$U/src/generate.zig" \
@@ -160,11 +139,6 @@ zig build-exe -fllvm \
 rm -f "$B/uucode_gen" "$B/uucode_gen.o"
 echo "   $(wc -c < "$U/src/z_tables.zig" | tr -d ' ') bytes"
 
-# ---------------------------------------------------------------------------
-# The OpenTUI + substrate module graph, split into fragments so each root declares exactly the
-# modules it reaches (Zig errors on a declared-but-unreached module). A module counts as "used"
-# once it is a declared dependency of a reachable module, so declaring `--dep theme` on
-# `session`/`interface` is what pulls `theme` in.
 OT_CORE=(
   --dep opentui -Mdsl="$ROOT/interface/app/dsl.zig"
   --dep build_options --dep ghostty_vt_options --dep context_abi_c --dep yoga --dep uucode --dep miniaudio \
@@ -181,12 +155,10 @@ OT_CORE=(
   --dep config.zig --dep storage.zig --dep build_config -Mtables="$U/src/z_tables.zig"
   --dep config.zig --dep storage.zig -Mbuild_config="$U/src/z_build_config.zig"
 )
-# `terminal` + `scene` (scene depends on `dsl`, which OT_CORE declares).
 SCENE_MODULES=(
   -Mterminal="$ROOT/interface/app/terminal.zig"
   --dep dsl --dep terminal -Mscene="$ROOT/interface/app/scene.zig"
 )
-# The component/layout layer, as separate fragments each root can pick from.
 SPEC=( -Mspec="$ROOT/interface/layout/card_spec.zig" )
 THEME=( -Mtheme="$ROOT/interface/theme/theme.zig" )
 WIDTH=( --dep uucode -Mwidth="$ROOT/interface/library/width.zig" )
@@ -194,17 +166,14 @@ TABLE=( --dep width -Mtable_format="$ROOT/interface/library/table_format.zig" )
 STREAM=( -Mstream_status="$ROOT/interface/utils/stream_status.zig" )
 COMPONENTS=( --dep dsl --dep spec --dep stream_status --dep width --dep table_format \
   -Mcomponents="$ROOT/interface/components/all.zig" )
-# The interactive harness, shared with swatcat.
 SESSION_MODULE=( --dep dsl --dep views --dep theme --dep scene --dep terminal \
   -Msession="$ROOT/interface/app/session.zig" )
-# The shared app kit (logging, token sink + stats, model bootstrap, stdin/file/`-- CMD` sources).
-KITS=( --dep elthur --dep llms --dep terminal -Mkits="$ROOT/interface/app/kits.zig" )
+KITS=( --dep agents --dep llms --dep terminal -Mkits="$ROOT/interface/app/kits.zig" )
 SPARK=( -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
 DITHER=( -Mdither_area_utils="$ROOT/interface/utils/dither_area_utils.zig" )
 IFACE=( --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_area_utils --dep theme \
   -Minterface="$ROOT/interface/layout/all.zig" )
 CLI=( --dep stream_status -Mcli_status="$ROOT/interface/utils/cli_status.zig" )
-# Everything the render test reaches.
 OT=( "${OT_CORE[@]}" "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" \
   "${COMPONENTS[@]}" "${STREAM[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" "${CLI[@]}" )
 
@@ -218,20 +187,16 @@ zig_obj() { # zig_obj <root> <out.o> [extra zig args...]
 step 5/8 "compile the Zig objects"
 echo "   kernels: -mcpu=$MCPU (dotprod/i8mm/fullfp16 gate the GEMM paths)"
 
-# The framework's smoke test (main.zig: model load + one generation; no OpenTUI).
 if [ "$BUILD_FRAMEWORK" = 1 ]; then
   echo "   qnx-tui (smoke test, model $MODEL)"
   zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_$ARCH.o" \
-    --dep elthur --dep build_opts --dep model \
+    --dep agents --dep build_opts --dep model \
     -Mroot="$ROOT/interface/app/main.zig" \
-    --dep build_opts -Melthur="$ROOT/interface/agents/index.zig" \
+    --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
     -Mmodel="$B/model.zig"
 fi
 
-# Each app: its own root, its own views, its own baked model, and exactly the modules it reaches.
-#   swatcat: viewer + --doc (markdown/components) + --tui (the session harness)
-#   oxtail:  tailer + --csv (table_format)
 for n in "${APPS[@]}"; do
   am="$(app_model "$n")"
   read -r amname amfile amguest <<<"$(model_fields "$am")"
@@ -239,27 +204,27 @@ for n in "${APPS[@]}"; do
   echo "   $n (self-contained app, model $am)"
   case "$n" in
     swatcat)
-      ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
+      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep session --dep components --dep kits )
       EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
         "${COMPONENTS[@]}" "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
     oxtail)
-      ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
+      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep table_format --dep kits )
       EXTRA=( "${WIDTH[@]}" "${TABLE[@]}" "${KITS[@]}" ) ;;
     *)
-      ROOT_DEPS=( --dep elthur --dep build_opts --dep model --dep dsl --dep views --dep llms \
+      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep kits )
       EXTRA=( "${KITS[@]}" ) ;;
   esac
   zig_obj "$ROOT/apps/$n/$n.zig" "$B/obj/${n}_$ARCH.o" \
     "${ROOT_DEPS[@]}" \
     -Mroot="$ROOT/apps/$n/$n.zig" \
-    --dep build_opts -Melthur="$ROOT/interface/agents/index.zig" \
+    --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
     -Mmodel="$B/$n/model.zig" \
     --dep dsl -Mviews="$B/$n/views.zig" \
-    --dep elthur -Mllms="$ROOT/interface/app/llms.zig" \
+    --dep agents -Mllms="$ROOT/interface/app/llms.zig" \
     "${OT_CORE[@]}" "${SCENE_MODULES[@]}" "${EXTRA[@]}"
 done
 
@@ -281,11 +246,9 @@ zig_obj "$ROOT/tests/stub.zig" "$B/obj/stub_$ARCH.o" \
 
 ls -l "$B/obj"/*.o | awk '{printf "   %8.1f KB  %s\n", $5/1024, $9}'
 
-# ---------------------------------------------------------------------------
 step 6/8 "qcc link (Yoga + shims + qcc) inside qnx-qsc"
 CB="$(hostpath "$B")"
 CROOT="$(hostpath "$ROOT")"
-# Every UI-linked binary: the framework host, each app, and the render test.
 UI_BINS=""
 [ "$BUILD_FRAMEWORK" = 1 ] && UI_BINS="qnx-tui"
 for n in "${APPS[@]}"; do UI_BINS="$UI_BINS $n"; done
@@ -312,7 +275,6 @@ docker exec qnx-qsc bash -c "
   done
   ntoaarch64-g++ \$FLAGS -c libraries/opentui/packages/native/src/yoga-bridge.cpp -o '$CB/obj/yoga/yoga_bridge.o'
   ntoaarch64-gcc -c libraries/qnx/opentui/qnx_shims.c -o '$CB/obj/yoga/shims.o'
-  # Everything the UI needs is under obj/yoga, so the glob can be that whole directory.
   UI_OBJS='$CB/obj/yoga/'*.o
 
   echo '   linking modules (no UI)'
@@ -328,11 +290,7 @@ docker exec qnx-qsc bash -c "
   file '$CB/bin/'*_$ARCH | sed 's/^/   /'
 "
 
-# ---------------------------------------------------------------------------
 step 7/8 "bake the GGUFs into the executables"
-# Append the GGUF and the ELTHBLOB trailer that interface/agents/hosts.zig looks for in its own
-# executable (magic, version, flags, model_offset, model_length, mapped_length, before_size,
-# 32-byte digest), so the result is a single self-contained binary.
 bake() { # bake <bin-name> <gguf-basename>
   local bin="$B/bin/$1_$ARCH" gguf="$ROOT/$2"
   if [ ! -f "$gguf" ]; then
@@ -371,7 +329,6 @@ for n in "${APPS[@]}"; do
   bake "$n" "$amfile"
 done
 
-# ---------------------------------------------------------------------------
 step 8/8 "clean up what only the build needed"
 rm -rf "$B/obj" "$ZLIB" "$U/src/z_tables.zig"
 echo "   removed interface/build/obj, libraries/zig-lib, uucode tables"

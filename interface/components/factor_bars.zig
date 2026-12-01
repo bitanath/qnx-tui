@@ -1,7 +1,3 @@
-//! `factor_bars` — labelled value bars (e.g. sentiment factors).
-//!
-//! Port of Queen's `components/factor-bars.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const width = @import("width");
@@ -63,8 +59,8 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
 
         var bar: std.ArrayList(u8) = .empty;
         try bar.append(arena, ' ');
-        for (0..filled) |_| try bar.appendSlice(arena, "\u{2588}"); // █
-        for (0..(bar_w_final - filled)) |_| try bar.appendSlice(arena, "\u{2592}"); // ▒
+        for (0..filled) |_| try bar.appendSlice(arena, "\u{2588}");
+        for (0..(bar_w_final - filled)) |_| try bar.appendSlice(arena, "\u{2592}");
         try bar.append(arena, ' ');
         try runs.add(arena, bar.items, color);
 

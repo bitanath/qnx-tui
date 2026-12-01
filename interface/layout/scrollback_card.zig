@@ -1,17 +1,7 @@
-//! Port of Queen's `tui/src/interface/scrollback-card.ts`.
-//!
-//! The TS module is in two halves: a pure card model + plain-text renderer (`plainCard`,
-//! `bar`, width measurement) and an OpenTUI-renderable builder (`buildCard`) that needs
-//! `TextTableRenderable`/`MarkdownRenderable`. This file is the first half, which is what
-//! the smoke test compares byte-for-byte; the renderable half lands with the substrate.
-
 const std = @import("std");
 const display = @import("width");
 const table_format = @import("table_format");
 
-// The model plus the shared block rendering live in `card_spec.zig`, which is deliberately
-// dependency-free so the OpenTUI card can use them too (an `opentui` build already vendors
-// the Unicode tables, and one compilation may not carry a file in two modules).
 const blocks = @import("card_spec.zig");
 
 pub const CardAlign = blocks.CardAlign;
@@ -23,9 +13,7 @@ pub const CardSpec = blocks.CardSpec;
 pub const bar_width_default = blocks.bar_width_default;
 pub const formatTable = blocks.formatTable;
 
-/// `bar(ratio, width)` — a block/light-shade meter.
 pub const bar = blocks.bar;
-
 
 fn textWidth(text: []const u8) usize {
     var max: usize = 0;
@@ -34,8 +22,6 @@ fn textWidth(text: []const u8) usize {
     return max;
 }
 
-
-/// Natural width of a section, in display columns (`sectionWidth`).
 pub fn sectionWidth(allocator: std.mem.Allocator, section: Section) !usize {
     switch (section) {
         .heading, .text => |t| return textWidth(t),
@@ -98,10 +84,8 @@ pub fn naturalWidth(allocator: std.mem.Allocator, spec: CardSpec) !usize {
     return max;
 }
 
-/// `MIN_CARD_WIDTH` in the original.
 pub const min_card_width: usize = 36;
 
-/// `plainCard(spec)` — the dependency-free text rendering of a card.
 pub fn plainCard(allocator: std.mem.Allocator, spec: CardSpec) ![]u8 {
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(allocator);
@@ -154,9 +138,6 @@ pub fn plainCard(allocator: std.mem.Allocator, spec: CardSpec) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-
-// ---------------------------------------------------------------------------
-
 test "bar fills with blocks and pads with shade" {
     const t = std.testing;
     const a = t.allocator;
@@ -180,6 +161,5 @@ test "naturalWidth accounts for the widest section" {
         },
     };
     const w = try naturalWidth(a, spec);
-    // "load " + 24 columns + "  50%" == 34
     try t.expectEqual(@as(usize, 34), w);
 }

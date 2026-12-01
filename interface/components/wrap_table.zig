@@ -1,9 +1,3 @@
-//! `wrap_table` — a full-width bordered table whose header and cells wrap, with
-//! value-based colouring.
-//!
-//! Port of Queen's `components/wrap-table.tsx`. Column widths come from
-//! `table_format.allocateWidths`; wrapping/truncation from `width`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const tf = @import("table_format");
@@ -48,7 +42,6 @@ fn eqAny(v: []const u8, list: []const []const u8) bool {
     return false;
 }
 
-/// Value-based colouring, matching Queen's `colorFor`.
 fn colorFor(o: Options, arena: std.mem.Allocator, value: []const u8) !?dsl.Color {
     const v = std.mem.trim(u8, try lower(arena, value), " \t\r\n");
     if (std.mem.eql(u8, v, "true")) return o.success;
@@ -114,7 +107,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
 
     const n = o.columns.len;
 
-    // natural widths (data), capped
     const data_nat = try arena.alloc(usize, n);
     for (o.columns, 0..) |c, i| {
         var w = MIN_COL_WIDTH;
@@ -140,14 +132,12 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     else
         natural;
 
-    // header lines per column
     const header_lines = try arena.alloc([][]u8, n);
     var header_height: usize = 1;
     for (o.columns, 0..) |c, i| {
         const w = widths[i];
         var lines = try width.wrapDisplay(arena, c.header, w);
         if (lines.len == 1) {
-            // Prefer a clean break before a trailing "%".
             const replaced = try replacePercent(arena, c.header);
             lines = try width.wrapDisplay(arena, replaced, w);
         }
@@ -157,11 +147,9 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
 
     var row_index: u32 = 0;
 
-    // top border
     try borderRow(g, col, row_index, arena, widths, top, o.border_color);
     row_index += 1;
 
-    // header (may be multiple lines)
     {
         var li: usize = 0;
         while (li < header_height) : (li += 1) {
@@ -180,7 +168,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     try borderRow(g, col, row_index, arena, widths, separator, o.border_color);
     row_index += 1;
 
-    // data rows
     const visible = if (o.max_rows) |mr| @min(o.rows.len, mr) else o.rows.len;
     for (o.rows[0..visible], 0..) |r, ri| {
         const cell_lines = try arena.alloc([][]u8, n);
@@ -217,7 +204,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }
 
-    // "N more rows"
     if (o.rows.len > visible) {
         const row = try g.node(.box, col, row_index);
         row_index += 1;
@@ -236,7 +222,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     return col;
 }
 
-/// `header.replace(/%/g, " %").trim()`.
 fn replacePercent(arena: std.mem.Allocator, s: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for (s) |c| {

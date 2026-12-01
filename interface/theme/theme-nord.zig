@@ -1,5 +1,3 @@
-//! `theme-nord.ts`.
-
 const theme = @import("theme.zig");
 
 pub const nord: theme.Theme = .{

@@ -1,8 +1,3 @@
-//! `multi_progress` — a list of labelled progress meters with a status colour.
-//!
-//! Port of Queen's `components/multi-progress.tsx`. The meter itself is `spec.bar`
-//! (Queen's `█`/`░` rule); labels are clipped, not padded, so a row fits a narrow column.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const spec = @import("spec");
@@ -39,11 +34,9 @@ fn statusColor(o: Options, status: ?Status) dsl.Color {
     };
 }
 
-/// `clip(s, n)`: `s.length > n ? s.slice(0, n-1) + "…" : s`.
 fn clip(arena: std.mem.Allocator, s: []const u8, n: usize) ![]u8 {
     if (spec.utf16Len(s) <= n) return arena.dupe(u8, s);
     const keep = if (n == 0) 0 else n - 1;
-    // Byte offset after `keep` UTF-16 units.
     var acc: usize = 0;
     var bi: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(s);
@@ -75,7 +68,6 @@ fn boldText(g: *dsl.Ui, parent: dsl.Node, index: u32, bytes: []const u8, fg: dsl
     return h;
 }
 
-/// `[` bar `]` as three runs in a tight row.
 fn meter(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, o: Options, item: Item, color: dsl.Color) !void {
     const row = try g.node(.box, parent, index);
     try g.setFlexDirection(row, .row);
@@ -125,7 +117,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
             continue;
         }
 
-        // non-compact: two rows per item
         const outer = try g.node(.box, col, @intCast(i));
         try g.setFlexDirection(outer, .column);
 

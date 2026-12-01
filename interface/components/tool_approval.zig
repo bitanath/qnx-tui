@@ -1,8 +1,3 @@
-//! `tool_approval` — the "Tool Approval Required" dialog.
-//!
-//! Port of Queen's `components/tool-approval.tsx`. The y/n/a key handling belongs to the
-//! (unbuilt) event loop; the countdown is a parameter.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -15,7 +10,6 @@ pub const Options = struct {
     description: ?[]const u8 = null,
     args: []const Arg = &.{},
     risk: Risk = .low,
-    /// Seconds until auto-deny; null hides the hint.
     remaining: ?u64 = null,
     always_allow: bool = false,
     foreground: dsl.Color,
@@ -59,7 +53,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     try g.border(box, riskColor(o), 15, .rounded);
     try g.setPadding(box, .horizontal, 1);
 
-    // header row
     {
         const row = try g.node(.box, box, 0);
         try g.setFlexDirection(row, .row);
@@ -71,7 +64,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }
 
-    // tool / description
     {
         const col = try g.node(.box, box, 1);
         try g.setFlexDirection(col, .column);
@@ -92,7 +84,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }
 
-    // arguments
     if (o.args.len > 0) {
         const col = try g.node(.box, box, 2);
         try g.setFlexDirection(col, .column);
@@ -108,7 +99,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }
 
-    // actions
     {
         const row = try g.node(.box, box, 3);
         try g.setFlexDirection(row, .row);

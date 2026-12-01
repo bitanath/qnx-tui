@@ -1,10 +1,3 @@
-//! `card` — the OpenTUI half of Queen's `buildCard`.
-//!
-//! `scrollback_card.zig` produces the *plain-text* card (character-compatible with Queen's
-//! TypeScript). This produces the same card as real scene nodes: a bordered panel with a
-//! title, and a body per `CardSpec` section — text, key/value rows, meters and table
-//! blocks (via `scrollback_card.formatTable`, so the two renderings cannot drift).
-
 const std = @import("std");
 const dsl = @import("dsl");
 const spec = @import("spec");
@@ -17,15 +10,12 @@ pub const Options = struct {
     title_fg: dsl.Color,
     body_fg: dsl.Color,
     muted_fg: dsl.Color,
-    /// Rounded by default, matching the theme's `Border.style`.
     style: dsl.BorderStyle = .rounded,
     padding: u32 = 1,
     gap: u32 = 1,
-    /// Width used to draw meters; 0 keeps the default.
     meter_width: usize = spec.bar_width_default,
 };
 
-/// A card built from the same `CardSpec` the plain-text card takes.
 pub fn build(
     g: *dsl.Ui,
     arena: std.mem.Allocator,
@@ -43,7 +33,6 @@ pub fn build(
 
     var child: u32 = 0;
 
-    // Title (and optional subtitle), left-aligned on one row.
     {
         const title_row = try g.node(.box, box, child);
         child += 1;

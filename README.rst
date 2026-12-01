@@ -78,7 +78,7 @@ Guest
 
 .. code-block:: sh
 
-   ssh -i ~/.qnx_workspace/qemu-key -p 2222 root@127.0.0.1
+   ssh -i ~/qnx/key/qemu-key -p 2222 root@127.0.0.1
 
 License
 -------

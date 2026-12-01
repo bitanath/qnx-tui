@@ -1,17 +1,3 @@
-//! `markdown` — renders markdown through OpenTUI's *native* engine.
-//!
-//! `Context.markdown*` parses the source into a block tree: each block carries a kind, a
-//! parent and (for inline leaves) parsed runs of styled text. Composing those blocks into
-//! scene nodes is the host's job — OpenTUI's own `MarkdownRenderable` does exactly this from
-//! TypeScript — so this walks the tree in document order and builds it: headings, paragraphs,
-//! code blocks, block quotes, lists with markers, rules and width-aligned tables.
-//!
-//! Two details matter and are easy to get wrong:
-//!   * `set` only opens blocks; `finish` closes them. Without `finish`, everything after a
-//!     still-open container (a list, a table, a quote) is never reported at all.
-//!   * `readChanges`/`readLeaf` hand out scratch-backed memory that the next Markdown call
-//!     invalidates, so everything is copied out before the next call.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const tf = @import("table_format");
@@ -29,14 +15,11 @@ fn ix(v: u32) usize {
     return @intCast(v);
 }
 
-/// Render `o.content` under `parent`, starting at child `index`. Returns the node count.
 pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, o: Options) !u32 {
     const doc = try g.ctx.createMarkdown(.{});
     _ = try g.ctx.markdownCall(doc, .{ .set = o.content });
     _ = try g.ctx.markdownCall(doc, .{ .finish = {} });
 
-    // `markdownReadChanges` reports nothing unless the buffer holds every changed block, so
-    // probe for the count first. A fresh document reports all of its blocks.
     const probe = try g.ctx.markdownReadChanges(doc, 0);
     if (probe.count == 0) return 0;
     const read = try g.ctx.markdownReadChanges(doc, probe.count);
@@ -44,7 +27,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     const Block = @TypeOf(read.changes[0].block);
     const n = read.changes.len;
 
-    // Copy everything out of the scratch before any further call invalidates it.
     const idx = try arena.alloc(u32, n);
     const blk = try arena.alloc(Block, n);
     var max_index: u32 = 0;
@@ -72,7 +54,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     for (blk, 0..) |b, i| {
         const fg = if (insideQuote(pos, blk, i)) o.muted else o.foreground;
 
-        // Where this block attaches, and at which child index of that parent.
         var attach: dsl.Node = parent;
         var at: u32 = root_child;
         const parent_in_tree = b.parent_index <= max_index and pos[b.parent_index] != none;
@@ -83,7 +64,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
 
         switch (b.kind) {
-            // A table renders as one aligned text block; its rows/cells become no nodes.
             .table => {
                 const node = try g.node(.text, attach, at);
                 try g.setFlexShrink(node, 0);
@@ -117,8 +97,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
                 try g.setGap(node, .all, 1);
                 nodes[i] = node;
 
-                // `payload` on the list is [start number, marker byte]; `flags.ordered`
-                // says whether the items are numbered.
                 const lp = ix(pos[b.parent_index]);
                 const marker = if (blk[lp].flags.ordered)
                     try std.fmt.allocPrint(arena, "{d}.", .{blk[lp].payload[0] + items_before[lp]})
@@ -130,8 +108,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
                 try g.setFlexShrink(mark, 0);
                 try g.setFgText(mark, marker, o.accent);
 
-                // The item's own children attach to this inner column, so its counter starts
-                // at 0 — the marker and the column are the item row's children 0 and 1.
                 const inner = try g.node(.box, node, 1);
                 try g.setFlexDirection(inner, .column);
                 try g.setFlexGrow(inner, 1);
@@ -185,7 +161,6 @@ fn insideQuote(pos: []const u32, blk: anytype, start: usize) bool {
     }
 }
 
-/// Write a leaf's styled runs into `node`, forcing `color` (headings also get weight).
 fn setRuns(g: *dsl.Ui, node: dsl.Node, arena: std.mem.Allocator, doc: anytype, index: u32, color: dsl.Color, level: u32) !void {
     const leaf = try g.ctx.markdownReadLeaf(doc, index);
     const bytes = try arena.dupe(u8, leaf.leaf.bytes.items);
@@ -204,13 +179,11 @@ fn setRuns(g: *dsl.Ui, node: dsl.Node, arena: std.mem.Allocator, doc: anytype, i
         runs[i] = .{ .byte_count = ch.byte_count, .foreground = color, .attributes = attrs };
         offset += ch.byte_count;
     }
-    // Trailing bytes the engine did not chunk keep the base colour.
     runs[src.len] = .{ .byte_count = @intCast(bytes.len -| offset), .foreground = color };
     const used = if (offset < bytes.len) runs.len else src.len;
     try g.setStyledText(node, bytes, runs[0..used]);
 }
 
-/// Render a table block as aligned text: a header row, a rule, then the body rows.
 fn renderTable(g: *dsl.Ui, arena: std.mem.Allocator, doc: anytype, pos: []const u32, blk: anytype, table_at: usize) ![]const u8 {
     const ncols: usize = @max(blk[table_at].payload[0], 1);
 
@@ -270,7 +243,6 @@ fn renderTable(g: *dsl.Ui, arena: std.mem.Allocator, doc: anytype, pos: []const 
     return out.items;
 }
 
-/// True when block `i` is inside the table at `table_at` (transitively).
 fn belongs(pos: []const u32, blk: anytype, i: usize, table_at: usize) bool {
     var at = i;
     while (true) {

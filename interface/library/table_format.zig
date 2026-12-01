@@ -1,17 +1,8 @@
-//! Port of Queen's `tui/src/libraries/table-format.ts`.
-//!
-//! Two width notions appear in the original and both are kept, because the rendered
-//! output depends on which one a caller uses:
-//!   * `naturalWidths`/`fitWidths`/`allocateWidths`/`padCell` use UTF-16 code-unit
-//!     length (`String.length`) — kept exact so the output is byte-identical to Queen's.
-//!   * `width.zig` provides the display-column versions (`padDisplay`, `wrapDisplay`, …).
-
 const std = @import("std");
 const display = @import("width");
 
 pub const Align = display.Align;
 
-/// UTF-16 code-unit length, matching JavaScript's `String.length`.
 pub fn utf16Len(s: []const u8) usize {
     var n: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(s);
@@ -31,7 +22,6 @@ pub const ParsedTable = struct {
     }
 };
 
-/// `^:?-{1,}:?$`
 fn isDelimCell(cell: []const u8) bool {
     var s = cell;
     if (s.len > 0 and s[0] == ':') s = s[1..];
@@ -49,7 +39,6 @@ fn alignOf(cell: []const u8) Align {
     return .left;
 }
 
-/// Split a markdown row on unescaped `|`, trimming each cell. `\|` becomes a literal `|`.
 fn splitRow(allocator: std.mem.Allocator, line: []const u8) ![][]const u8 {
     var s = std.mem.trim(u8, line, " \t\r\n");
     if (s.len > 0 and s[0] == '|') s = s[1..];
@@ -78,7 +67,6 @@ fn splitRow(allocator: std.mem.Allocator, line: []const u8) ![][]const u8 {
     return cells.toOwnedSlice(allocator);
 }
 
-/// Parse a GitHub-flavoured markdown table. Returns null when the text is not a table.
 pub fn parseMarkdownTable(backing: std.mem.Allocator, md: []const u8) !?ParsedTable {
     var arena = std.heap.ArenaAllocator.init(backing);
     errdefer arena.deinit();
@@ -120,7 +108,6 @@ pub fn parseMarkdownTable(backing: std.mem.Allocator, md: []const u8) !?ParsedTa
     };
 }
 
-/// Natural content width per column: max(header, every cell), in UTF-16 units.
 pub fn naturalWidths(allocator: std.mem.Allocator, headers: []const []const u8, rows: []const []const []const u8) ![]usize {
     const out = try allocator.alloc(usize, headers.len);
     for (headers, 0..) |h, i| {
@@ -133,8 +120,6 @@ pub fn naturalWidths(allocator: std.mem.Allocator, headers: []const []const u8, 
     return out;
 }
 
-/// Resize natural widths so the rendered table totals `total` columns.
-/// Rendered width = sum(w) + 3n + 1. Grows round-robin, shrinks the widest first.
 pub fn fitWidths(allocator: std.mem.Allocator, natural: []const usize, total: usize, min: usize) ![]usize {
     const n = natural.len;
     if (n == 0) return allocator.alloc(usize, 0);
@@ -169,7 +154,6 @@ pub fn fitWidths(allocator: std.mem.Allocator, natural: []const usize, total: us
 
 const TEXTY_WIDTH: usize = 24;
 
-/// Allocate column widths favouring text columns. Falls back to even distribution.
 pub fn allocateWidths(allocator: std.mem.Allocator, natural: []const usize, total: usize, min: usize) ![]usize {
     const n = natural.len;
     if (n == 0) return allocator.alloc(usize, 0);
@@ -190,7 +174,6 @@ pub fn allocateWidths(allocator: std.mem.Allocator, natural: []const usize, tota
 
     if (sum < budget) {
         var extra = budget - sum;
-        // Indices of text columns.
         var text_idx = std.ArrayList(usize).empty;
         defer text_idx.deinit(allocator);
         for (texty, 0..) |t, i| if (t) try text_idx.append(allocator, i);
@@ -232,11 +215,9 @@ pub fn allocateWidths(allocator: std.mem.Allocator, natural: []const usize, tota
     return widths;
 }
 
-/// Pad/truncate a cell to `width` UTF-16 units with the given alignment (caller owns).
 pub fn padCell(allocator: std.mem.Allocator, value: []const u8, width: usize, alignment: Align) ![]u8 {
     const len = utf16Len(value);
     const body = if (len >= width) blk: {
-        // Slice to `width` UTF-16 units.
         var count: usize = 0;
         var bytes: usize = 0;
         var view = std.unicode.Utf8View.initUnchecked(value);
@@ -271,9 +252,6 @@ pub fn padCell(allocator: std.mem.Allocator, value: []const u8, width: usize, al
     return out.toOwnedSlice(allocator);
 }
 
-/// Render a GitHub-flavoured markdown table with every column padded to its widest cell
-/// (UTF-16 length, matching Queen's `padCell`). Separator cells are `width + 2` dashes.
-/// This is the "width-formatted" table: aligned pipes, like a formatter's output.
 pub fn renderAligned(
     allocator: std.mem.Allocator,
     headers: []const []const u8,
@@ -331,8 +309,6 @@ pub fn renderAligned(
     _ = align_at;
     return out.toOwnedSlice(allocator);
 }
-
-// ---------------------------------------------------------------------------
 
 test "parseMarkdownTable reads headers, aligns and escaped pipes" {
     const t = std.testing;

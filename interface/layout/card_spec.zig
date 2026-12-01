@@ -1,12 +1,3 @@
-//! The card *vocabulary* and its block rendering, deliberately dependency-free.
-//!
-//! Ported from Queen's `tui/src/interface/scrollback-card.ts` alongside
-//! `scrollback_card.zig`, which keeps the plain-text renderer and the display-width
-//! measurement. This half holds what both renderers share — the `CardSpec` model, the
-//! table block, and the meter — so the OpenTUI card (`components/card.zig`) can use them
-//! without pulling in the Unicode tables (an `opentui` build already vendors those, and a
-//! single compilation may not carry the same file in two modules).
-
 const std = @import("std");
 
 pub const CardAlign = enum { left, right, center };
@@ -40,8 +31,6 @@ pub const CardSpec = struct {
 
 pub const bar_width_default: usize = 24;
 
-/// UTF-16 code-unit length, matching JavaScript's `String.length` (and therefore the
-/// padded column widths Queen's TypeScript produces).
 pub fn utf16Len(s: []const u8) usize {
     var n: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(s);
@@ -67,9 +56,6 @@ pub fn trimEndInPlace(out: *std.ArrayList(u8)) void {
     }
 }
 
-/// One table block: padded header, a `-` rule, padded rows, columns separated by two
-/// spaces, no trailing whitespace. Shared by the plain-text card and the scene card so the
-/// two renderings cannot drift.
 pub fn formatTable(allocator: std.mem.Allocator, t: Table) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -84,7 +70,6 @@ pub fn formatTable(allocator: std.mem.Allocator, t: Table) ![]u8 {
         widths[i] = w;
     }
 
-    // Header row.
     for (t.columns, 0..) |col, i| {
         if (i != 0) try out.appendSlice(allocator, "  ");
         const padded = try padEndUtf16(allocator, col, widths[i]);
@@ -94,7 +79,6 @@ pub fn formatTable(allocator: std.mem.Allocator, t: Table) ![]u8 {
     trimEndInPlace(&out);
     try out.append(allocator, '\n');
 
-    // Separator row.
     for (widths, 0..) |w, i| {
         if (i != 0) try out.appendSlice(allocator, "  ");
         for (0..w) |_| try out.append(allocator, '-');
@@ -116,7 +100,6 @@ pub fn formatTable(allocator: std.mem.Allocator, t: Table) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// `bar(ratio, width)` — a block/light-shade meter.
 pub fn bar(allocator: std.mem.Allocator, ratio: f64, width: usize) ![]u8 {
     const clamped = std.math.clamp(ratio, 0.0, 1.0);
     const filled: usize = @intFromFloat(@round(clamped * @as(f64, @floatFromInt(width))));
@@ -124,7 +107,7 @@ pub fn bar(allocator: std.mem.Allocator, ratio: f64, width: usize) ![]u8 {
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    for (0..f) |_| try out.appendSlice(allocator, "\u{2588}"); // █
-    for (0..(width - f)) |_| try out.appendSlice(allocator, "\u{2591}"); // ░
+    for (0..f) |_| try out.appendSlice(allocator, "\u{2588}");
+    for (0..(width - f)) |_| try out.appendSlice(allocator, "\u{2591}");
     return out.toOwnedSlice(allocator);
 }

@@ -1,17 +1,8 @@
-//! Port of Queen's `tui/src/utils/stream-status.ts` — the pure helpers shared by the CLI
-//! status spinner and the TUI's one-line/thinking views. Dependency-free (std only), so it
-//! builds for QNX and is coverable by the QNX test harness.
-//!
-//! `replyUnprocessed` (the failure/refusal/login heuristic) is not ported here yet; it is
-//! agent/answer logic, not layout.
-
 const std = @import("std");
 
 const THINK_OPEN = "<think>";
 const THINK_CLOSE = "</think>";
 
-/// UTF-16 code-unit length, matching JavaScript's `String.length` (the spinner's width
-/// budget is computed in JS code units).
 pub fn utf16Len(s: []const u8) usize {
     var n: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(s);
@@ -24,7 +15,6 @@ fn isWs(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c;
 }
 
-/// Collapse runs of whitespace to a single space and trim both ends (JS `replace(/\s+/g," ").trim()`).
 pub fn collapseWs(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -43,7 +33,6 @@ pub fn collapseWs(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// Byte offset where the last `units` UTF-16 code units begin (clamped to 0).
 fn lastUnitsStart(s: []const u8, units: usize) usize {
     var total: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(s);
@@ -64,7 +53,6 @@ fn lastUnitsStart(s: []const u8, units: usize) usize {
     return bi;
 }
 
-/// Byte offset just past the first `units` UTF-16 code units (clamped to `s.len`).
 fn firstUnitsEnd(s: []const u8, units: usize) usize {
     var acc: usize = 0;
     var bi: usize = 0;
@@ -79,8 +67,6 @@ fn firstUnitsEnd(s: []const u8, units: usize) usize {
     return bi;
 }
 
-/// `tailClip`: one line, whitespace collapsed, keeping the *live end* (leading text clipped).
-/// Caller owns the result.
 pub fn tailClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![]u8 {
     const clean = try collapseWs(allocator, text);
     defer allocator.free(clean);
@@ -90,12 +76,11 @@ pub fn tailClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![
     const start = lastUnitsStart(clean, width - 1);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    try out.appendSlice(allocator, "\u{2026}"); // …
+    try out.appendSlice(allocator, "\u{2026}");
     try out.appendSlice(allocator, clean[start..]);
     return out.toOwnedSlice(allocator);
 }
 
-/// `headClip`: one line keeping the *start* (trailing text clipped).
 pub fn headClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![]u8 {
     const clean = try collapseWs(allocator, text);
     defer allocator.free(clean);
@@ -111,7 +96,6 @@ pub fn headClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![
     return out.toOwnedSlice(allocator);
 }
 
-/// Body of the most recent `<think>…` block (closed or still streaming), or null.
 pub fn lastThink(text: []const u8) ?[]const u8 {
     var i: usize = 0;
     var last: ?[]const u8 = null;
@@ -128,7 +112,6 @@ pub fn lastThink(text: []const u8) ?[]const u8 {
     return last;
 }
 
-/// Replace every think block (tags included) with a single space, keeping surrounding text.
 pub fn stripThinking(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -147,7 +130,6 @@ pub fn stripThinking(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
-/// The final reply: thinking removed, whitespace collapsed and trimmed.
 pub fn finalReply(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
     const stripped = try stripThinking(allocator, text);
     defer allocator.free(stripped);

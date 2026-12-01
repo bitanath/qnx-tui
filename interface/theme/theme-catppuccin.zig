@@ -1,5 +1,3 @@
-//! `theme-catppuccin.ts`.
-
 const theme = @import("theme.zig");
 
 pub const catppuccin: theme.Theme = .{

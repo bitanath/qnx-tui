@@ -1,5 +1,3 @@
-//! `theme_modal` — theme picker. Port of Queen's `interface/theme-modal.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const components = @import("components");

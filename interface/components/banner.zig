@@ -1,8 +1,3 @@
-//! `banner` — an accented single-line notice with an optional title.
-//!
-//! Port of Queen's `components/banner.tsx`. `dismissible` renders Queen's "press Esc to
-//! dismiss" hint; the Esc handling itself belongs to the (unbuilt) event loop.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -20,10 +15,8 @@ fn iconFor(v: Variant) []const u8 {
 
 pub const Options = struct {
     variant: Variant = .info,
-    /// Variant colour (Queen: success/error/warning/muted/info).
     color: dsl.Color,
     muted_fg: dsl.Color,
-    /// The body text (Queen's `children`).
     text: []const u8,
     icon: ?[]const u8 = null,
     title: ?[]const u8 = null,

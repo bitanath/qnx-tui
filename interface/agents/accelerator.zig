@@ -24,7 +24,7 @@ pub fn workerScratch(cols: usize) ?[]f32 {
     if (g_scratch.len > 0) c.heap.free(g_scratch);
     g_scratch = c.heap.alloc(f32, needed) catch {
         g_scratch = &.{};
-        return null; // K-quant and Q8 batch kernels need a 4-row float scratch so we prevent race conditions
+        return null;
     };
     return g_scratch;
 }
@@ -266,9 +266,6 @@ pub fn ttftNs(handle: ?*Session) u64 {
     return context.first_token_ns -| session.start_ns; //HACK do not count auto generated  thinking etc to understate TTFT
 }
 
-/// The whole generation window (stream start -> generation returned). Together with `ttftNs` it
-/// splits a turn into prefill and decode, so a caller can report tok/s for each. 0 while the
-/// turn is still running.
 pub fn generationNs(handle: ?*Session) u64 {
     const session = handle orelse return 0;
     session.mutex.lock();
@@ -293,8 +290,6 @@ pub fn free(handle: ?*Session) void {
     std.heap.c_allocator.destroy(session);
 }
 
-// QNX: default thread stacks are far smaller than macOS/linux; these workers
-// run deep compute frames. 32 MiB each.
 const QNX_STACK: usize = 32 * 1024 * 1024;
 
 pub fn perfCores() usize {
@@ -306,9 +301,7 @@ pub fn allThreads() usize {
 }
 
 pub fn defaultThreads() usize {
-    // Diagnostic override (QNX bring-up): ELTHUR_THREADS=1 makes the pool run inline,
-    // which separates serial-compute faults from the parallel shard path.
-    if (std.c.getenv("ELTHUR_THREADS")) |s| {
+    if (std.c.getenv("QNX_AGENT_THREADS")) |s| {
         const n = std.fmt.parseInt(usize, std.mem.span(s), 10) catch 0;
         if (n > 0) return n;
     }
@@ -321,8 +314,8 @@ pub const Pool = struct {
     threads: []std.Thread = &.{},
     n_workers: usize = 0,
     total_shards: usize = 1,
-    active: std.atomic.Value(usize) = .init(0), // 0 == all shards; decode caps to the P-cores
-    cur_active: std.atomic.Value(usize) = .init(1), // snapshot of `active` for the current round
+    active: std.atomic.Value(usize) = .init(0),
+    cur_active: std.atomic.Value(usize) = .init(1),
 
     setup: std.atomic.Mutex = .unlocked,
     round: std.atomic.Value(u32) = .init(0),
@@ -339,7 +332,7 @@ pub const Pool = struct {
         if (!builtin.single_threaded) {
             workers = if (n_threads == 0) defaultThreads() else n_threads;
             if (workers > 64) workers = 64;
-            if (workers > 0) workers -= 1; // calling thread participates
+            if (workers > 0) workers -= 1;
         }
         self.* = .{ .n_workers = workers, .total_shards = workers + 1 };
         if (!builtin.single_threaded) {
@@ -389,7 +382,6 @@ pub const Pool = struct {
         const cidx = A - 1;
         fn_ptr(arg, cidx, (count * cidx) / A, (count * (cidx + 1)) / A);
 
-        // The wait here is only for the slowest peer shard, so spin first and yield rarely.
         var spins: u32 = 0;
         while (self.pending.load(.acquire) != 0) {
             spins += 1;
@@ -421,8 +413,6 @@ pub const Pool = struct {
             seen = self.round.load(.acquire);
             const A = self.cur_active.load(.acquire);
             if (idx >= A - 1) {
-                // Inactive shard for this phase (decode caps to the P-cores). Park instead of
-                // busy-yielding, and drop QoS so parked threads don't perturb the active cores.
                 while (idx >= self.activeShards() - 1) {
                     if (self.shutdown.load(.acquire)) return;
                     var ts = std.c.timespec{ .sec = 0, .nsec = 1_000_000 };
@@ -464,7 +454,7 @@ pub fn setPhase(prefill: bool) void {
     p.active.store(if (prefill) 0 else perfCores(), .release);
 }
 
-//MARK: - RNG std::mt19937 (Mersenne Twister) + libstdc++ generate_canonical<double, 53>. Needed so elthur's dist sampling reproduces llama.cpp temp > 0.
+//MARK: - RNG std::mt19937 (Mersenne Twister) + libstdc++ generate_canonical<double, 53>. Needed so agents dist sampling reproduces llama.cpp temp > 0.
 pub const Mt19937 = struct {
     mt: [624]u32 = @splat(0),
     idx: usize = 624,
@@ -512,7 +502,6 @@ pub const Mt19937 = struct {
         return y;
     }
 
-    // libstdc++ std::generate_canonical<double, 53> over std::mt19937: two draws, (r0 + r1*2^32)/2^64.
     pub fn canonical(self: *Mt19937) f64 {
         const r0: f64 = @floatFromInt(self.nextU32());
         const r1: f64 = @floatFromInt(self.nextU32());
@@ -520,9 +509,7 @@ pub const Mt19937 = struct {
     }
 };
 
-// ---------------------------------------------------------------- migrated from zig
-
-pub const MAGIC = "ELTHBLOB"; //marker to append post data
+pub const MAGIC = "ELTHBLOB";
 pub const VERSION: u32 = 1;
 
 pub const Trailer = extern struct {
@@ -534,7 +521,7 @@ pub const Trailer = extern struct {
     map_length: u64,
     before_size: u64,
     digest: [32]u8,
-}; //trailer to sync with the writer in the consuming package (say queen)
+};
 
 comptime {
     std.debug.assert(@sizeOf(Trailer) == 80);
@@ -546,18 +533,10 @@ var g_loaded: bool = false;
 pub fn load() ?[]const u8 {
     if (g_loaded) return g_model;
     g_loaded = true;
-    // An explicit path ($ELTHUR_MODEL, which `--model` sets) wins; otherwise fall back to the
-    // GGUF that scripts/build.sh appended to this executable.
     g_model = fromEnv() orelse fromHost();
     return g_model;
 }
 
-
-/// The GGUF that `scripts/build.sh` appends to this executable: `before_size` bytes of program,
-/// zero-padded to a 16 KiB boundary, the GGUF, then an 80-byte `Trailer`. macOS code signing
-/// relocates the trailer to just before the signature blob (`signedTrailerOffset`); everywhere
-/// else it is the last 80 bytes of the file. The mapped offset is page-aligned by construction,
-/// which is what `mapRegion` requires.
 fn fromHost() ?[]const u8 {
     var path_buf: [4096]u8 = undefined;
     const path = selfPath(&path_buf) orelse return null;
@@ -584,7 +563,7 @@ fn fromHost() ?[]const u8 {
 }
 
 fn fromEnv() ?[]const u8 {
-    const value = std.c.getenv("ELTHUR_MODEL") orelse return null;
+    const value = std.c.getenv("QNX_AGENT_MODEL") orelse return null;
     const path = std.mem.span(value);
     const fd = openReadOnly(path) orelse return null;
     defer _ = std.c.close(fd);
@@ -626,8 +605,6 @@ fn preadExact(fd: std.posix.fd_t, buffer: []u8, offset: u64) bool {
 }
 
 fn selfPath(buffer: []u8) ?[]const u8 {
-    // QNX has no /proc/self/exe. /proc/self/exefile is a small file holding the running
-    // executable's absolute path, NUL-terminated, which we can then open for real.
     const fd = openReadOnly("/proc/self/exefile") orelse return null;
     defer _ = std.c.close(fd);
     const n = std.c.read(fd, buffer.ptr, buffer.len);

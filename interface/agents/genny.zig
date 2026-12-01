@@ -36,7 +36,6 @@ pub fn resetSession(ctx: *c.Context) void {
     ctx.tool_calls_json = null;
 }
 
-//NOTE: - Full reset: drop the cache and every piece of persistent model state
 pub fn resetContext(ctx: *c.Context) void {
     resetSession(ctx);
     const state = ctx.state orelse return;
@@ -266,8 +265,6 @@ fn sampleArgmax(logits: []const f32, n: usize) i32 {
     return max_i;
 }
 
-//DEBUG: dump the two highest logits (pre-softmax) with their token ids, to inspect
-//       greedy near-ties. Off unless -Ddebug. One machine-parseable line per step.
 fn dumpTop2(ctx: *c.Context, logits: []const f32, pos: usize) void {
     _ = ctx;
     var best_i: usize = 0;
@@ -426,7 +423,6 @@ fn sample(ctx: *c.Context, logits: []f32, temp_in: f64) i32 {
     }
     if (n == 0) n = 1;
 
-    // 5) temp + select
     if (temp <= 0.0) return idx[0];
     const maxv = @as(f64, val[0]) / temp;
     var sum: f64 = 0.0;
@@ -442,14 +438,9 @@ fn sample(ctx: *c.Context, logits: []f32, temp_in: f64) i32 {
 
 const SPEC_K: usize = 6; //HACK spec: draft tokens proposed per verify pass
 
-
-
-/// Opt-in tracing for bring-up: set ELTHUR_TRACE=1 to log generation phases to stderr.
-/// Uses a raw `write(2)`: `std.debug.print` needs `std.Io`, which is not yet ported for
-/// QNX's `other` tag (futex/PATH_MAX).
 var trace_on: ?bool = null;
 pub fn trace(comptime fmt: []const u8, args: anytype) void {
-    if (trace_on == null) trace_on = std.c.getenv("ELTHUR_TRACE") != null;
+    if (trace_on == null) trace_on = std.c.getenv("QNX_AGENT_TRACE") != null;
     if (!trace_on.?) return;
     var buf: [256]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, fmt, args) catch return;
@@ -654,16 +645,12 @@ pub fn conversation(ctx: *c.Context, data: c.LlamaInput, model_data: []const u8,
     return "";
 }
 
-// ---------------------------------------------------------------- migrated from encode.zig
-
 pub const lfm2_think_open = "<think>";
 pub const lfm2_think_close = "</think>";
-
 
 pub fn lfmPreOpensThinking(tmpl: []const u8) bool {
     return std.mem.indexOf(u8, tmpl, "assistant\n" ++ lfm2_think_open) != null; //FIXME different between 230M class vs 1.2B class
 }
-
 
 fn encodeLfm(ctx: *c.Context, chat_history: []const c.ChatMessage, sys_prompt: []const u8, allocator: std.mem.Allocator) ![]i32 {
     var buf = std.array_list.AlignedManaged(u8, null).init(allocator);
@@ -695,7 +682,6 @@ fn encodeLfm(ctx: *c.Context, chat_history: []const c.ChatMessage, sys_prompt: [
     try buf.appendSlice("<|im_start|>assistant\n");
     if (ctx.config) |cfg| {
         if (cfg.is_lfm3) {
-            //NOTE LFM3 template: thinking on => open token, off => open+close tokens.
             try buf.appendSlice(if (cfg.think) lfm2_think_open else lfm2_think_open ++ lfm2_think_close);
         } else if (ctx.tokenizer) |t| {
             if (cfg.think and lfmPreOpensThinking(t.chat_template)) try buf.appendSlice(lfm2_think_open);
@@ -1282,10 +1268,6 @@ fn encodeQwen35(ctx: *c.Context, chat_history: []const c.ChatMessage, sys_prompt
 
 const granite_default_system = "You are a helpful assistant. Please ensure responses are professional, accurate, and safe.";
 
-
-
-
-
 fn trieLookup(ctx: *c.Context, s: []const u8) i32 {
     const node_id = ctx.trie_node_id orelse return -1;
     const child_start = ctx.trie_child_start orelse return -1;
@@ -1383,11 +1365,6 @@ fn bpeChunk(ctx: *c.Context, chunk: []const u8, tokens: *std.array_list.AlignedM
     }
 }
 
-// GPT-2 / ModernBERT pre-tokenizer. llama.cpp maps tokenizer.ggml.pre == "modern-bert" to
-// LLAMA_VOCAB_PRE_TYPE_GPT2, whose regex is
-//   's|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)
-// Port of unicode_regex_split_custom_gpt2 (llama.cpp src/unicode.cpp). The codepoint
-// classifier is range-based, not the full Unicode category table.
 const CptFlags = struct {
     letter: bool = false,
     number: bool = false,
@@ -1866,9 +1843,6 @@ fn qwen35Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator)
     return tokens.toOwnedSlice();
 }
 
-
-
-
 const ToolArg = struct { key: []const u8, value: []const u8 };
 
 fn jsonEscapeAppend(out: *std.array_list.AlignedManaged(u8, null), s: []const u8) !void {
@@ -2101,7 +2075,6 @@ fn parseLfmToolCalls(text: []const u8, out: *std.array_list.AlignedManaged(u8, n
         rest = rest[body_start + end_rel + close.len ..];
     }
     if (wrapped) return;
-    // No grammar: the model may emit the bare [fn(args)] form without the wrapper.
     var i: usize = 0;
     while (i < text.len) : (i += 1) {
         if (text[i] != '[') continue;
@@ -2162,11 +2135,6 @@ pub fn findSpecialToken(ctx: *c.Context, token_str: []const u8) i32 {
     return -1;
 }
 
-
-
-
-
-
 pub fn resetTrie(ctx: *c.Context) void {
     ctx.trie_node_id = null;
     ctx.trie_child_start = null;
@@ -2181,7 +2149,6 @@ pub fn encodePrompt(ctx: *c.Context, chat_history: []const c.ChatMessage, alloca
     return error.UnsupportedArchitecture;
 }
 
-// NOTE Raw-text tokenisation for embedding/retrieval without templating
 pub fn encodeText(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
     const config = ctx.config orelse return error.NoConfig;
     if (ctx.allocator) |persistent| {

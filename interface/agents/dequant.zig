@@ -7,9 +7,6 @@ pub const cache_elem: usize = 2;
 const minAt = c.minAt;
 const scaleAt = c.scaleAt;
 
-
-
-
 const twoConst: @Vector(16, u8) = @splat(3);
 const zeroConst: @Vector(16, i32) = @splat(0);
 const fourConst: @Vector(16, i32) = @splat(4);
@@ -298,7 +295,7 @@ pub fn fp32ToFp16(f: f32) u16 {
 
 pub fn f32ToF16Cache(x: []const f32, x_off: usize, dst: []u8, dst_off: usize, n: usize) void {
     var i: usize = 0;
-    
+
         const n8 = n & ~@as(usize, 7);
         while (i < n8) : (i += 8) {
             const v: @Vector(8, f32) = x[x_off + i ..][0..8].*;
@@ -306,7 +303,7 @@ pub fn f32ToF16Cache(x: []const f32, x_off: usize, dst: []u8, dst_off: usize, n:
             const bytes: [16]u8 = @bitCast(h);
             @memcpy(dst[dst_off + i * 2 ..][0..16], &bytes);
         }
-    
+
     while (i < n) : (i += 1) {
         const h: f16 = @floatCast(x[x_off + i]);
         std.mem.writeInt(u16, dst[dst_off + i * 2 ..][0..2], @bitCast(h), .little);
@@ -316,7 +313,7 @@ pub fn f32ToF16Cache(x: []const f32, x_off: usize, dst: []u8, dst_off: usize, n:
 pub fn dotF16Cache(a: []const u8, a_off: usize, b: []const u8, b_off: usize, count: usize) f32 {
     var sum: f32 = 0.0;
     var i: usize = 0;
-    
+
         var acc: @Vector(8, f32) = @splat(0.0);
         const n8 = count & ~@as(usize, 7);
         while (i < n8) : (i += 8) {
@@ -325,7 +322,7 @@ pub fn dotF16Cache(a: []const u8, a_off: usize, b: []const u8, b_off: usize, cou
             acc += @as(@Vector(8, f32), @floatCast(av)) * @as(@Vector(8, f32), @floatCast(bv));
         }
         sum = @reduce(.Add, acc);
-    
+
     while (i < count) : (i += 1) {
         const av: f16 = @bitCast(std.mem.readInt(u16, a[a_off + i * 2 ..][0..2], .little));
         const bv: f16 = @bitCast(std.mem.readInt(u16, b[b_off + i * 2 ..][0..2], .little));
@@ -336,7 +333,7 @@ pub fn dotF16Cache(a: []const u8, a_off: usize, b: []const u8, b_off: usize, cou
 
 pub fn accumF16Cache(out: []f32, out_off: usize, cache: []const u8, cache_off: usize, weight: f32, count: usize) void {
     var i: usize = 0;
-    
+
         const wv: @Vector(8, f32) = @splat(weight);
         const n8 = count & ~@as(usize, 7);
         while (i < n8) : (i += 8) {
@@ -345,7 +342,7 @@ pub fn accumF16Cache(out: []f32, out_off: usize, cache: []const u8, cache_off: u
             const ov: @Vector(8, f32) = out[out_off + i ..][0..8].*;
             out[out_off + i ..][0..8].* = ov + fv * wv;
         }
-    
+
     while (i < count) : (i += 1) {
         const v: f16 = @bitCast(std.mem.readInt(u16, cache[cache_off + i * 2 ..][0..2], .little));
         out[out_off + i] += weight * @as(f32, @floatCast(v));
@@ -403,16 +400,12 @@ pub fn dotQ8_0_Q8_0Cache(a_q8: []const u8, a_i8: []const i8, a_off: usize, b_q8:
     return sum;
 }
 
-// NOTE Nearest-integer rounding identical to ggml's nearest_int (round-half-to-even via the float
-//      magic-number trick), so Q8_K activation quants match llama.cpp bit for bit.
 pub inline fn nearestIntQ8(f: f32) i32 {
     const val: f32 = f + 12582912.0;
     const bits: u32 = @bitCast(val);
     return @as(i32, @intCast(bits & 0x007fffff)) - 0x00400000;
 }
 
-// NOTE Q8_K activation quantization (llama.cpp/ggml): one f32 scale per 256 values, per-16 int16
-//      sums. Returns the block scale d; the caller stores qs/bsums in its own layout.
 pub fn quantizeQ8KBlock(x: *const [256]f32, qs: *[256]i8, bsums: *[16]i16) f32 {
     var max_v: f32 = 0.0;
     var amax: f32 = 0.0;
@@ -562,8 +555,6 @@ pub fn dequantizeQ4_1(ctx: *c.Context, src_offset: usize, dst: []f32, dst_offset
     }
 }
 
-
-
 pub fn dequantizeQ8_0(ctx: *c.Context, src_offset: usize, dst: []f32, dst_offset: usize, count: usize) void {
     const nb = count >> 5;
     const block_size = 2 + c.QK8_0;
@@ -577,9 +568,6 @@ pub fn dequantizeQ8_0(ctx: *c.Context, src_offset: usize, dst: []f32, dst_offset
         }
     }
 }
-
-
-
 
 pub fn dequantizeQ4_K(ctx: *c.Context, src_offset: usize, dst: []f32, dst_offset: usize, count: usize) void {
     const nb = count >> 8;
@@ -722,9 +710,6 @@ pub fn dequantizeRow(ctx: *c.Context, dst: []f32, src_offset: usize, count: usiz
         else => {},
     }
 }
-
-// ---------------------------------------------------------------- migrated from row.zig
-
 
 pub fn q8_0RowDotF32(w_u8: []const u8, w_i8: []const i8, x: []const f32, row_off: usize, cols: usize) f32 {
     var sum: f32 = 0.0;
@@ -871,7 +856,7 @@ pub fn q6kRowDotIntBatch(u8_data: []const u8, row_off: usize, q8: []const u8, q8
                         const xb = coff + gg * 34 + 2 + batch * 16;
                         const xv: DotBytes = q8i8[xb..][0..16].*;
                         const idot = dotBytes(@splat(0), qs, xv);
-                        const isum = @reduce(.Add, idot); //NOTE Exact i32 sum keeps the float math identical to the smull path.
+                        const isum = @reduce(.Add, idot);
                         sums[t] += d * s * dx * @as(f32, @floatFromInt(isum));
                     }
                 }
@@ -988,7 +973,7 @@ pub fn q5kRowDotIntBatch(u8_data: []const u8, row_off: usize, q8: []const u8, q8
                         var idot: DotLanes = @splat(0);
                         idot = dotBytes(idot, q0, x0);
                         idot = dotBytes(idot, q1, x1);
-                        const isum = @reduce(.Add, idot); //NOTE Exact i32 sum keeps the float math identical to the smull path.
+                        const isum = @reduce(.Add, idot);
                         sums[t] += d * sc * dx * @as(f32, @floatFromInt(isum)) - dmin * mn * xsum[xoff + gg];
                     }
                 }
@@ -1000,8 +985,6 @@ pub fn q5kRowDotIntBatch(u8_data: []const u8, row_off: usize, q8: []const u8, q8
 
 const qh_shift_lo: @Vector(16, u5) = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
 const qh_shift_hi: @Vector(16, u5) = .{ 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31 };
-
-
 
 pub fn q4kRowDotInt(u8_data: []const u8, row_off: usize, x_q8: []const u8, x_q8i8: []const i8, xsum: []const f32, cols: usize) f32 {
     const nb = cols >> 8;
@@ -1107,9 +1090,6 @@ pub fn q4_0RowDotInt(u8_data: []const u8, row_off: usize, x_q8: []const u8, x_q8
     return sum;
 }
 
-
-
-
 const DotLanes = @Vector(4, i32);
 const DotBytes = @Vector(16, i8);
 const has_dotprod = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .dotprod);
@@ -1118,7 +1098,7 @@ inline fn accMul16(vacc: @Vector(16, i32), q: @Vector(16, i16), x: @Vector(16, i
     const x16: @Vector(16, i16) = @intCast(x);
     const qw: @Vector(16, i32) = q;
     const xw: @Vector(16, i32) = x16;
-    return vacc + qw * xw; //NOTE Keeping the operands as i16 lets LLVM lower this to NEON smull/smlal instead of a full-width mul.4s.
+    return vacc + qw * xw;
 }
 
 inline fn dotBytes(base: DotLanes, a: DotBytes, b: DotBytes) DotLanes {
@@ -1141,8 +1121,6 @@ inline fn dotBytes(base: DotLanes, a: DotBytes, b: DotBytes) DotLanes {
     const hi4: DotLanes = @shuffle(i32, s, undefined, [4]i32{ 4, 5, 6, 7 });
     return base + lo4 + hi4;
 }
-
-// ---------------------------------------------------------------- migrated from zig
 
 pub fn fp16ToFp32(h: u16) f32 {
     return fp16Table[h];
@@ -1212,8 +1190,6 @@ const bf16Table: [65536]f32 = blk: {
 
 //MARK : - non-SIMD scalar only operations as a reference, I keep this around to see how shitty my code could have been perf wise..
 const kvalues_iq4nl: [16]i32 = c.kvalues_iq4nl;
-
-
 
 pub fn vecDotQ4_K(ctx: *c.Context, x: []const f32, src_offset: usize, n: usize) f64 {
     const nb = n >> 8;
@@ -1475,9 +1451,6 @@ pub fn vecDotQ4_1(ctx: *c.Context, x: []const f32, src_offset: usize, n: usize) 
 
     return sum;
 }
-
-
-
 
 pub fn vecDotQ8_0(ctx: *c.Context, x: []const f32, src_offset: usize, n: usize) f64 {
     const nb = n >> 5;

@@ -1,6 +1,3 @@
-//! `dither_area_chart` — dithered area chart with axes/grid/legend-free runs.
-//! Port of Queen's `interface/dither-area-chart.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const dither = @import("dither_area_utils");
@@ -20,7 +17,6 @@ pub const Options = struct {
     border: dsl.Color,
 };
 
-// Sentinels handed to the rasteriser so the component can map cells back to colours.
 const SERIES = "S";
 const AXIS = "A";
 const GRID = "G";
@@ -60,7 +56,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
 
     for (rows, 0..) |cells, r| {
         const line = try g.node(.text, col, @intCast(r));
-        // Merge consecutive cells with the same colour+weight into runs.
         var bytes: std.ArrayList(u8) = .empty;
         var chunks: std.ArrayList(dsl.StyledTextChunk) = .empty;
         var run_color: dsl.Color = series;

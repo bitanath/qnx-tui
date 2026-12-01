@@ -1,9 +1,3 @@
-//! `modal` — a centred overlay panel with a dimmed backdrop.
-//!
-//! Port of Queen's `components/modal.tsx`. Queen uses a border title; the substrate has no
-//! border-title, so the title is the first body line. `build` returns the panel node so the
-//! caller draws the body into `.panel`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -11,7 +5,6 @@ pub const Options = struct {
     title: []const u8,
     width: usize = 64,
     height: usize = 18,
-    /// Terminal dimensions (Queen: `useTerminalDimensions`).
     cols: usize,
     rows: usize,
     background: dsl.Color,
@@ -31,7 +24,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     try g.setJustifyContent(overlay, .center);
     try g.setAlignItems(overlay, .center);
 
-    // Dim layer (separate absolute sibling so opacity does not dim the panel).
     const dim = try g.node(.box, overlay, 0);
     try g.setPositionAbsolute(dim);
     try g.setWidth(dim, dsl.Dim.cells(@floatFromInt(o.cols)));

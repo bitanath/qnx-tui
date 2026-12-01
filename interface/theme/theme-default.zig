@@ -1,5 +1,3 @@
-//! `theme-default.ts` — Queen's default: "dark · warm orange + purple".
-
 const theme = @import("theme.zig");
 
 pub const classic: theme.Theme = .{

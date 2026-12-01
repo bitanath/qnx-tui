@@ -1,5 +1,3 @@
-//! `line_chart` — plotted line with axes. Port of Queen's `interface/line-chart.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -16,13 +14,13 @@ pub const Options = struct {
     show_axes: bool = true,
 };
 
-const PLOT = "\u{25cf}"; // ●
-const CONNECT_UP = "\u{2571}"; // ╱
-const CONNECT_DOWN = "\u{2572}"; // ╲
-const AXIS_V = "\u{2502}"; // │
-const AXIS_H = "\u{2500}"; // ─
-const AXIS_CORNER = "\u{2514}"; // └
-const AXIS_TICK_V = "\u{2524}"; // ┤
+const PLOT = "\u{25cf}";
+const CONNECT_UP = "\u{2571}";
+const CONNECT_DOWN = "\u{2572}";
+const AXIS_V = "\u{2502}";
+const AXIS_H = "\u{2500}";
+const AXIS_CORNER = "\u{2514}";
+const AXIS_TICK_V = "\u{2524}";
 
 fn numStr(arena: std.mem.Allocator, v: f64) ![]u8 {
     return std.fmt.allocPrint(arena, "{d}", .{@as(i64, @intFromFloat(@round(v)))});
@@ -116,7 +114,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
                 const row_val = min_v + (if (height > 1) (@as(f64, @floatFromInt(height - 1 - row_idx)) / @as(f64, @floatFromInt(height - 1))) * (max_v - min_v) else 0.0);
                 lbl = try numStr(arena, row_val);
             }
-            // left-pad to y_axis_w-1
             var buf: std.ArrayList(u8) = .empty;
             const want = y_axis_w -| 1;
             if (lbl.len < want) for (0..(want - lbl.len)) |_| try buf.append(arena, ' ');

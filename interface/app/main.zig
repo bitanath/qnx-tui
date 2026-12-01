@@ -1,37 +1,17 @@
-//! qnx-tui — the framework's smoke test.
-//!
-//! Loads the GGUF baked into this executable and runs one generation, proving the framework
-//! builds, links, boots and the engine works end to end on the guest. The real products are the
-//! apps: `apps/swatcat` (file viewer + harness) and `apps/oxtail` (log tailer + action taker).
-//!
-//!   qnx-tui [--prompt "TEXT"]   run TEXT instead of the default smoke prompt
-//!   qnx-tui --model PATH        override the GGUF baked into this executable
-//!   qnx-tui --stream            print tokens as they arrive
-//!
-//! Tokens go to stdout (with --stream); progress notes to stderr. The GGUF is appended to this
-//! executable by scripts/build.sh, so there is no separate model file to deploy.
-//!
-//! elthur's forward pass needs a big stack and QNX's default is small, so the work runs on a
-//! spawned thread.
-
 const std = @import("std");
-const e = @import("elthur");
+const e = @import("agents");
 const build_model = @import("model");
 const llms = @import("llms.zig");
 
 pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 4096 };
 
-/// OpenTUI reads `@import("root").io` at *comptime*; keep one constant io even though the smoke
-/// test does not render.
 var io_threaded: std.Io.Threaded = .init_single_threaded;
 pub const io = io_threaded.io();
 
-/// Deliberately not a flag.
 const MAX_TOKENS: i32 = 256;
 const SYSTEM = "You are a helpful assistant. Be concise.";
 const SMOKE_PROMPT = "Say hello in one short sentence.";
 
-/// Built by `scripts/build.sh`; shown in the notes.
 const NAME = "qnx-tui · " ++ build_model.name ++ " · QNX aarch64le";
 
 extern "c" fn _exit(code: c_int) noreturn;
@@ -43,7 +23,6 @@ fn out(m: []const u8) void {
 fn err(m: []const u8) void {
     _ = std.c.write(2, m.ptr, m.len);
 }
-/// Progress note -> stderr, so it never mixes with streamed tokens.
 fn note(comptime fmt: []const u8, args: anytype) void {
     var buf: [4096]u8 = undefined;
     err(std.fmt.bufPrint(&buf, fmt, args) catch return);
@@ -74,8 +53,6 @@ fn yn(b: bool) []const u8 {
     return if (b) "yes" else "no";
 }
 
-/// Per-phase rates, opt-in with QNX_TUI_STATS=1 (prefill is the time to the first token; decode
-/// is everything after). Also reports the comptime GEMM kernels.
 fn reportStats(s: llms.Summary) void {
     const decode_ns = if (s.generation_ns > s.ttft_ns) s.generation_ns - s.ttft_ns else 0;
     const decode_tokens = if (s.generated_tokens > 0) s.generated_tokens - 1 else 0;
@@ -141,10 +118,9 @@ fn work() void {
 
     note("qnx-tui: smoke test ({s})\n", .{NAME});
 
-    // `--model PATH` overrides; otherwise the GGUF baked into this executable is used.
     if (g_args.model) |path| {
         const z = arena.dupeSentinel(u8, path, 0) catch return;
-        _ = setenv("ELTHUR_MODEL", z.ptr, 1);
+        _ = setenv("QNX_AGENT_MODEL", z.ptr, 1);
         note("qnx-tui: loading {s} ({s})\n", .{ path, build_model.name });
     } else {
         note("qnx-tui: loading baked {s} model\n", .{build_model.name});
@@ -152,7 +128,7 @@ fn work() void {
 
     const system_z: [*:0]const u8 = SYSTEM;
     const model = e.model_create_ex(system_z, MAX_TOKENS, 0.0, 0.9, 40) orelse {
-        note("qnx-tui: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
+        note("qnx-tui: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
         _exit(1);
     };
     defer e.model_free(model);

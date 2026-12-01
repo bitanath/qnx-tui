@@ -1,5 +1,3 @@
-//! `bar_chart` — horizontal or vertical bars. Port of Queen's `interface/bar-chart.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const width = @import("width");
@@ -70,8 +68,8 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
                 const filled: usize = if (max_value == 0) 0 else @intFromFloat(@round((d.value / max_value) * @as(f64, @floatFromInt(@max(1, bar_width)))));
                 const f = @min(filled, bar_width);
                 var bar: std.ArrayList(u8) = .empty;
-                for (0..f) |_| try bar.appendSlice(arena, "\u{2588}"); // █
-                for (0..(bar_width - f)) |_| try bar.appendSlice(arena, "\u{2591}"); // ░
+                for (0..f) |_| try bar.appendSlice(arena, "\u{2588}");
+                for (0..(bar_width - f)) |_| try bar.appendSlice(arena, "\u{2591}");
                 try g.setFgText(try g.node(.text, row, 1), bar.items, d.color orelse o.primary);
 
                 if (o.show_values) {
@@ -84,7 +82,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
             const bar_w = @max(3, o.width / o.data.len);
             const grid_h = o.height;
 
-            // rows top→bottom
             var rr: usize = 0;
             while (rr < grid_h) : (rr += 1) {
                 const row_from_bottom = grid_h - 1 - rr;

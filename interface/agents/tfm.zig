@@ -18,8 +18,6 @@ pub fn transformerPrefill(ctx: *c.Context, all_tokens: []const i32, start_pos: u
     }
 }
 
-
-// NOTE: Batched prefill for Qwen3.5. Layer-major over the prompt chunk: the GDN and attention projections plus the FFN run through matmulQuantizedBatchExact
 pub fn transformerPrefillQwen35(ctx: *c.Context, all_tokens: []const i32, start_pos: usize, batch_size: usize, allocator: std.mem.Allocator) void {
     const config = ctx.config orelse return;
     const w = ctx.weights orelse return;
@@ -107,7 +105,6 @@ pub fn transformerPrefillQwen35(ctx: *c.Context, all_tokens: []const i32, start_
     var qs: [][]f32 = undefined;
     var attn_outs: [][]f32 = undefined;
     {
-        // Heap pointer panel: a noncausal decision batch can be far larger than the stack allows.
         const ptrs = s.batch_ptrs orelse {
             for (0..batch_size) |b| transformerQwen35(ctx, all_tokens[start_pos + b], start_pos + b, false);
             return;
@@ -309,8 +306,6 @@ pub fn transformerPrefillQwen35(ctx: *c.Context, all_tokens: []const i32, start_
         if (c.captureStopsAt(l)) break;
     }
 }
-
-
 
 // HACK SiLU(gate)*up over a token batch, parallelised across tokens. Same per-element math as scalar loop but about 20% faster woot!
 const SiluPairTask = struct {
@@ -617,13 +612,8 @@ pub fn transformerPrefillLfm2(ctx: *c.Context, all_tokens: []const i32, start_po
     }
 }
 
-
-// ---------------------------------------------------------------- migrated from zig
-
 const log = c.log;
 
-// NOTE SiLU(gate)*up over the FFN hidden dim, parallelised across 4-wide groups. The scalar loop
-// ran on one thread and cost ~8% of decode once fastTanh was exact.
 const DecodeSilu = struct {
     hb: []f32,
     hb2: []const f32,
@@ -685,7 +675,6 @@ pub fn fillRopeBuffers(ctx: *c.Context, start_pos: usize, batch_size: usize) voi
     }
 }
 
-// NOTE: - Qwen3.5 decoder: alternating gated delta net (linear) and full attention layers. Full attention uses a fused Q+gate projection, Q/K RMSNorm, RoPE over n_rot dims
 pub fn transformerQwen35(ctx: *c.Context, token: i32, pos: usize, compute_logits: bool) void {
     const config = ctx.config orelse return;
     const w = ctx.weights orelse return;
@@ -1076,18 +1065,12 @@ pub fn scaleInPlace(v: []f32, factor: f32) void {
     for (v) |*x| x.* *= factor;
 }
 
-
 pub fn rmsnormBare(x: []f32, size: usize, eps: f32) void {
     var ss: f32 = 0.0;
     for (0..size) |i| ss += x[i] * x[i];
     const inv = 1.0 / @sqrt(ss / @as(f32, @floatFromInt(size)) + eps);
     for (0..size) |i| x[i] *= inv;
 }
-
-// ---------------------------------------------------------------- migrated from zig
-
-
-
 
 fn l2normSeg(seg: []f32, eps_n: f32, scale: f32) void {
     const inv_n: f32 = 1.0 / @as(f32, @floatFromInt(seg.len));
@@ -1097,7 +1080,6 @@ fn l2normSeg(seg: []f32, eps_n: f32, scale: f32) void {
     for (seg) |*v| v.* *= r;
 }
 
-// NOTE Prefill attention. Every (batch token x head) query row is independent, so the whole thing is parallelised
 const AttnJob = struct {
     q: []const []const f32,
     out: []const []f32,
@@ -1145,9 +1127,6 @@ const AttnJob = struct {
         while (tt <= end) : (tt += 1) {
             const k_off = k_base + tt * t.head_bytes;
             const sc = dm.dotF16Cache(qbytes, 0, t.k_cache, k_off, hd);
-            // NOTE one libm exp per key instead of two. A key that beats the running max
-            // contributes p = 1 and rescales the accumulator; otherwise only exp(sc - m) is
-            // needed. Bit-identical to the max/alpha form since exp(0) == 1 exactly.
             var p: f32 = undefined;
             if (sc > m) {
                 const alpha = expSoft(m - sc);
@@ -1170,15 +1149,12 @@ pub fn prefillAttention(ctx: *c.Context, q: []const []const f32, out: []const []
     prefillAttentionMode(ctx, q, out, k_cache, v_cache, layer_off, head_seq_bytes, head_bytes, n_heads, kv_mul, head_dim, window, start_pos, batch_size, false);
 }
 
-// NOTE noncausal full attention: every query reads the whole prompt (System One decision models).
 pub fn prefillAttentionFull(ctx: *c.Context, q: []const []const f32, out: []const []f32, k_cache: []const u8, v_cache: []const u8, layer_off: usize, head_seq_bytes: usize, head_bytes: usize, n_heads: usize, kv_mul: usize, head_dim: usize, window: usize, start_pos: usize, batch_size: usize) void {
     prefillAttentionMode(ctx, q, out, k_cache, v_cache, layer_off, head_seq_bytes, head_bytes, n_heads, kv_mul, head_dim, window, start_pos, batch_size, true);
 }
 
 pub fn prefillAttentionMode(ctx: *c.Context, q: []const []const f32, out: []const []f32, k_cache: []const u8, v_cache: []const u8, layer_off: usize, head_seq_bytes: usize, head_bytes: usize, n_heads: usize, kv_mul: usize, head_dim: usize, window: usize, start_pos: usize, batch_size: usize, full: bool) void {
     if (batch_size == 0) return;
-    // NOTE fp16 vector-FMA + fast-exp kernel; the exact f32/libm path below stays for
-    // outputs that must remain bit-identical. Only compiled where fp16 vector ops exist.
     if (comptime op.has_f16_simd) {
         if ((if (ctx.config) |cfg| cfg.fast_kernel else true) and kv_mul != 0) {
             prefillAttentionFast(ctx, q, out, k_cache, v_cache, layer_off, head_seq_bytes, head_bytes, n_heads, kv_mul, head_dim, window, start_pos, batch_size, full);
@@ -1213,8 +1189,6 @@ inline fn expSoft(x: f32) f32 {
 }
 
 inline fn expFast(x: f32) f32 {
-    // Clamp so -inf (the initial softmax max) and large negatives map to ~0 instead of
-    // triggering UB in @intFromFloat (which returned +inf and NaN-poisoned the attention).
     const xc = @max(x, -100.0);
     const y = xc * 1.4426950408889634;
     const yi: i32 = @intFromFloat(y);
@@ -1228,8 +1202,6 @@ inline fn expFast(x: f32) f32 {
 }
 
 inline fn dotF16v(q: []const f16, kc: []const u8, off: usize, n: usize) f32 {
-    // fp16 vector FMA (vfmaq_f16) with 4 independent accumulators to hide FMA latency
-    // (matches llama.cpp's GGML_F16_DOT_ARR = 4 on ARM).
     var acc: [4]@Vector(8, f16) = .{ @splat(0.0), @splat(0.0), @splat(0.0), @splat(0.0) };
     var i: usize = 0;
     const n32 = n & ~@as(usize, 31);
@@ -1256,7 +1228,6 @@ inline fn dotF16v(q: []const f16, kc: []const u8, off: usize, n: usize) f32 {
 }
 
 inline fn accum16(out: []f16, vc: []const u8, voff: usize, w: f16, n: usize) void {
-    // fp16 vector accumulation (vfmaq_f16), like llama.cpp's ggml_vec_mad_f16 on ARM.
     const wv: @Vector(8, f16) = @splat(w);
     var i: usize = 0;
     const n8 = n & ~@as(usize, 7);
@@ -1304,8 +1275,6 @@ const FastAttnJob = struct {
         return t.rowGeneric(b, h);
     }
 
-    // Fast path for head_dim == 64: Q and the value accumulator are held in 8 @Vector(8,f16)
-    // registers, so the value accumulate is pure register FMA instead of an L1 load+store per key.
     fn row64(t: *FastAttnJob, b: usize, h: usize) void {
         const pos = t.start_pos + b;
         const end = if (t.full) t.end_pos else pos;
@@ -1326,7 +1295,7 @@ const FastAttnJob = struct {
         var m: f32 = -std.math.inf(f32);
         var sum: f32 = 0.0;
         var tt = start;
-        
+
         while (tt + 1 <= end) : (tt += 2) {
             const o0 = k_base + tt * t.head_bytes;
             const o1 = o0 + t.head_bytes;
@@ -1468,8 +1437,8 @@ pub const DecodeAttnArgs = struct {
     att: []f32,
     out: []f32,
     l_off: usize,
-    kv_base: ?usize = null, // per-layer KV base override (Gemma4 caches)
-    window: usize = 0, // sliding window in tokens; 0 = full causal
+    kv_base: ?usize = null,
+    window: usize = 0,
     head_seq_bytes: usize,
     head_bytes: usize,
     head_size: usize,
@@ -1492,8 +1461,6 @@ const DecodeAttnTask = struct {
             const ao = h * p.seq_len;
             const qo = h * p.head_bytes;
             const start = if (p.window != 0 and p.pos + 1 > p.window) p.pos + 1 - p.window else 0;
-            // NOTE fuse the max pass into the score pass, and fold the 1/sum normalization into
-            // the value accumulate. Same rounding as before (only fewer passes over att).
             var max_val: f32 = -std.math.inf(f32);
             for (start..p.pos + 1) |tt| {
                 const sc = dm.dotF16Cache(p.q_cache, qo, p.k, k_base + tt * p.head_bytes, p.head_size);
@@ -1551,7 +1518,6 @@ pub fn qwen35GdnLayer(ctx: *c.Context, l: usize, x_in: []const f32, out: []f32) 
     if (!mt.gemv(ctx, &[_][]f32{out}, &[_]c.QuantizedTensor{ssm_out}, gdn_out[0..value_dim])) mt.matmulQuantized(ctx, out, gdn_out[0..value_dim], ssm_out);
 }
 
-// NOTE GDN tasks for Qwen 3.5 .. head is parallelizable
 const GdnHeadTask = struct {
     state: []f32,
     q_buf: []const f32,
@@ -1674,7 +1640,7 @@ fn qwen35GdnCore(ctx: *c.Context, l: usize, qkv: []const f32, z_buf: []const f32
         const av: f32 = alpha[h] + dt_b[h];
         const sp: f32 = if (av > 20.0) av else @log(1.0 + @exp(av));
         g_buf[h] = sp * a_param[h];
-    } // NOTE GDN recurrence over the projected qkv/gate/beta/alpha for one token. This is key for accuracy/speed.
+    }
 
     const hist = d_conv - 1;
     for (0..conv_dim) |ch| {
@@ -1733,7 +1699,6 @@ fn qwen35GdnCore(ctx: *c.Context, l: usize, qkv: []const f32, z_buf: []const f32
     if (!xacc.run(GdnHeadTask, n_v_heads, GdnHeadTask.work, &task)) GdnHeadTask.work(&task, 0, 0, n_v_heads);
 }
 
-// NOTE Batched GDN uses two parallel regions per layer instead of one dispatch per token: (1) depthwise conv1d + sigmoid + q/k l2-norm over head-sized channel blocks for every token, then (2) the delta-rule recurrence per value-head for every token. The conv state stays race-free because each channel block is owned by exactly one unit.
 const GdnConvTask = struct {
     qkv_b: []const []const f32,
     conv_out: []f32,
@@ -1979,7 +1944,7 @@ pub fn lfm2ShortconvLayer(ctx: *c.Context, l: usize, x_in: []const f32, out: []f
             for (0..hist - 1) |i| state[ch * hist + i] = state[ch * hist + i + 1];
             state[ch * hist + hist - 1] = bcx[ch] * bcx[2 * dim + ch];
         }
-    } // NOTE LFM2 short convolution block: in_proj -> (b, c, x); bx = b*x; causal conv over (history ++ bx); y = c * silu(conv); out_proj.
+    }
 
     if (!mt.gemv(ctx, &[_][]f32{out[0..dim]}, &[_]c.QuantizedTensor{out_proj}, y)) mt.matmulQuantized(ctx, out[0..dim], y, out_proj);
 }

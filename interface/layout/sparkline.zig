@@ -1,5 +1,3 @@
-//! `sparkline` — dithered sparkline. Port of Queen's `interface/sparkline.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const spark = @import("sparkline_utils");
@@ -28,7 +26,7 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
         const t = try g.node(.text, row, c);
         var dash: std.ArrayList(u8) = .empty;
-        for (0..o.width) |_| try dash.appendSlice(arena, "\u{2500}"); // ─
+        for (0..o.width) |_| try dash.appendSlice(arena, "\u{2500}");
         try g.setFgText(t, dash.items, o.muted);
         return row;
     }

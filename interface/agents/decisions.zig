@@ -48,7 +48,6 @@ fn softmax(v: []f32, temperature: f32) void {
     for (v) |*x| x.* *= inv;
 }
 
-// `prompt` is the fully rendered question prompt; the answer position is its last token.
 pub fn score(ctx: *c.Context, prompt: []const u8, n_options: usize, temperature: f32, out: []f32) !void {
     const config = ctx.config orelse return error.NoConfig;
     const w = ctx.weights orelse return error.NoWeights;
@@ -60,15 +59,12 @@ pub fn score(ctx: *c.Context, prompt: []const u8, n_options: usize, temperature:
     if (ids.len == 0) return error.EmptyPrompt;
     if (config.decision_noncausal and ids.len > c.DECISION_BATCH_SIZE) return error.PromptTooLong;
 
-    // A decision pass is one prefill and nothing else, so it always wants every core. The
-    // autoregressive policy (P-cores for small models) does not apply here.
     if (ctx.n_threads == 0) ctx.n_threads = hyper.allThreads();
 
     resetState(ctx);
 
     var last_b: usize = 0;
     var off: usize = 0;
-    // A noncausal decision prompt must be resident in one batch; the causal path chunks normally.
     const chunk_cap: usize = if (config.decision_noncausal) c.DECISION_BATCH_SIZE else c.PREFILL_BATCH_SIZE;
     while (off < ids.len) {
         const chunk = @min(chunk_cap, ids.len - off);
@@ -152,7 +148,6 @@ fn mbLayerNorm(out: []f32, x: []const f32, weight: []const f32, eps: f32) void {
 }
 
 fn mbErf(x: f32) f32 {
-    // Abramowitz & Stegun 7.1.26, |error| < 1.5e-7 (below f32 resolution here)
     const ax = @abs(x);
     const t = 1.0 / (1.0 + 0.3275911 * ax);
     const y = 1.0 - (((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t) * std.math.exp(-ax * ax);
@@ -253,7 +248,6 @@ fn mbForwardShared(ctx: *c.Context, row: *const SharedRow, n_opt: usize, pooled:
     const scores = try alloc.alloc(f32, L);
     defer alloc.free(scores);
 
-    // Row views of the layer buffers, built once so every matmul runs as one batched call over all L tokens instead of L thin per-token calls.
     const v_qkv = try alloc.alloc([]f32, L);
     defer alloc.free(v_qkv);
     const v_x = try alloc.alloc([]const f32, L);
@@ -290,7 +284,6 @@ fn mbForwardShared(ctx: *c.Context, row: *const SharedRow, n_opt: usize, pooled:
     const theta: f32 = @floatCast(if (config.rope_theta == 0.0) 10000.0 else config.rope_theta);
     const global_every = if (config.mb_global_every == 0) 3 else config.mb_global_every;
 
-    // RoPE angles depend only on (position, i); build the cos/sin tables once instead of recomputing pow/sin/cos for every token, head and layer.
     const half = hd / 2;
     if (half == 0 or half > 256) return error.BadConfig;
     var maxpos: usize = 0;
@@ -322,7 +315,7 @@ fn mbForwardShared(ctx: *c.Context, row: *const SharedRow, n_opt: usize, pooled:
         const wo = layer.wo orelse return error.NoWo;
         const w1 = layer.w1 orelse return error.NoW1;
         const w2 = layer.w2 orelse return error.NoW2;
-        const attn_norm = layer.rms_att_weight; // absent on layer 0 (skip first pre-norm)
+        const attn_norm = layer.rms_att_weight;
         const ffn_norm = layer.rms_ffn_weight orelse return error.NoFfnNorm;
 
         for (0..L) |p| {
@@ -414,7 +407,6 @@ fn mbForwardShared(ctx: *c.Context, row: *const SharedRow, n_opt: usize, pooled:
         mmBatch(ctx, v_glu, v_x, w1, L);
         for (0..L) |p| {
             for (0..n_ff) |j| {
-                // HF: input, gate = Wi(x).chunk(2, -1); Wo(act(input) * gate)
                 const input_v = glu[p * 2 * n_ff + j];
                 const gate_v = glu[p * 2 * n_ff + n_ff + j];
                 ff[p * n_ff + j] = mbGeluErf(input_v) * gate_v;
@@ -426,7 +418,6 @@ fn mbForwardShared(ctx: *c.Context, row: *const SharedRow, n_opt: usize, pooled:
 
     for (0..L) |p| mbLayerNorm(xn[p * dim ..][0..dim], x[p * dim ..][0..dim], final_norm, eps);
 
-    // pool each option block on its own
     for (0..n_opt) |i| {
         const out_i = pooled[i * dim ..][0..dim];
         @memset(out_i, 0.0);
@@ -497,8 +488,6 @@ pub fn scoreModernBert(
     const state_len = ids.items.len;
     for (0..state_len) |p| try pos.append(@intCast(p));
 
-    // The question prefix attends only to the state and itself, so it is encoded once and
-    // shared by every option instead of being repeated (decider.py repeats it per option).
     const q_start_v = ids.items.len;
     try ids.appendSlice(q_ids);
     for (q_ids) |_| {
@@ -736,7 +725,6 @@ pub fn runErrorCode(e: anyerror) i32 {
     };
 }
 
-//NOTE GLiDE: options are lettered and the answer comes from the dense decision readout.
 fn glidePrompt(alloc: std.mem.Allocator, req: *const Request, n: usize) ![]u8 {
     var b = std.array_list.AlignedManaged(u8, null).init(alloc);
     errdefer b.deinit();
@@ -758,7 +746,6 @@ fn glidePrompt(alloc: std.mem.Allocator, req: *const Request, n: usize) ![]u8 {
     return b.toOwnedSlice();
 }
 
-//NOTE KnowLine: options are lettered and the answer is the label token after "Answer:".
 fn knowlinePrompt(alloc: std.mem.Allocator, req: *const Request, n: usize) ![]u8 {
     var b = std.array_list.AlignedManaged(u8, null).init(alloc);
     errdefer b.deinit();
@@ -792,7 +779,6 @@ pub fn runRequest(ctx: *c.Context, req: *const Request, temperature: f32, out: [
     if (n == 0) return 0;
 
     if (config.is_modernbert) {
-        // decider.py's noul path always renders false then true
         var texts = std.array_list.AlignedManaged([]const u8, null).init(alloc);
         defer {
             for (texts.items) |t| alloc.free(t);

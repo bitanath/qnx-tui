@@ -119,7 +119,7 @@ pub const GGUFMetadata = struct {
     ffn_lengths: ?[]const u32 = null,
     swa_pattern: ?[]const u32 = null,
     merges: ?[]const []const u8 = null,
-    is_decision: bool = false, // general.tags contains "decision-model"
+    is_decision: bool = false,
     xielu_alpha_n: ?[]const f32 = null,
     xielu_alpha_p: ?[]const f32 = null,
     xielu_beta: ?[]const f32 = null,
@@ -163,8 +163,6 @@ pub const Config = struct {
     rope_theta: f64 = 0,
     head_dim: usize = 0,
     rms_norm_eps: f32 = 0,
-    // NOTE fp16 vector-FMA + fast-exp attention kernel. Kept as a switch so archs whose
-    // output must stay bit-identical can fall back to the exact f32/libm path (see test/reg).
     fast_kernel: bool = true,
     is_qwen35: bool = false,
     is_lfm3: bool = false,
@@ -172,7 +170,6 @@ pub const Config = struct {
     lfm3_swa_window: usize = 0,
     lfm3_rope_base_swa: f64 = 0,
     think: bool = true,
-    // NOTE default decoding params, seeded from the GGUF "general.sampling.*" keys (llama defaults otherwise).
     samp_temp: f64 = 0.8,
     samp_top_k: i32 = 40,
     samp_top_p: f64 = 0.95,
@@ -194,8 +191,8 @@ pub const Config = struct {
     mb_global_every: usize = 3,
     is_modernbert: bool = false,
     decision_noncausal: bool = false,
-    is_decision: bool = false, // System One decision model (GGUF tagged "decision-model")
-    model_name: []const u8 = "", // GGUF general.name, for labelling embedded/host runs
+    is_decision: bool = false,
+    model_name: []const u8 = "",
 };
 
 pub const Tokenizer = struct {
@@ -339,8 +336,6 @@ pub const RunState = struct {
     batch_hb2: [BATCH_MAX]?[]f32 = @splat(null),
     batch_q8: [BATCH_MAX]?[]u8 = @splat(null),
     batch_q8i8: [BATCH_MAX]?[]i8 = @splat(null),
-    // Heap view of the batch pointers (BATCH_SLOTS x batch_capacity) so a large noncausal
-    // decision batch does not sit on the stack. See genny.ensureBatchBuffers.
     batch_ptrs: ?[][]f32 = null,
     batch_capacity: usize = 0,
 
@@ -349,9 +344,9 @@ pub const RunState = struct {
     ssm_proj_buf: ?[]f32 = null,
     ssm_xbc_conv: ?[]f32 = null,
     ssm_y_buf: ?[]f32 = null,
-    ssm_proj_batch: ?[]f32 = null, // PREFILL_BATCH_SIZE * (d_inner + conv_dim + dt_rank)
-    ssm_conv_batch: ?[]f32 = null, // PREFILL_BATCH_SIZE * conv_dim
-    ssm_y_batch: ?[]f32 = null, // PREFILL_BATCH_SIZE * d_inner
+    ssm_proj_batch: ?[]f32 = null,
+    ssm_conv_batch: ?[]f32 = null,
+    ssm_y_batch: ?[]f32 = null,
 
     q_full: ?[]f32 = null,
     q_gate: ?[]f32 = null,
@@ -445,9 +440,9 @@ pub const Context = struct {
     temperature: f64 = 0.9,
     top_p: f64 = 0.9,
     top_k: i32 = 40,
-    min_p: f64 = -1, // < 0 => use model default
-    repeat_penalty: f64 = -1, // < 0 => use model default
-    penalty_last_n: i32 = -1, // < 0 => use model default
+    min_p: f64 = -1,
+    repeat_penalty: f64 = -1,
+    penalty_last_n: i32 = -1,
     seed: u32 = 0xFFFFFFFF,
     rng_state: rng.Mt19937 = .{},
     pen_ring: []i32 = &.{},
@@ -544,8 +539,6 @@ pub inline fn captureStopsAt(layer: usize) bool {
     return capture_fn != null and capture_stop_layer >= 0 and
         layer == @as(usize, @intCast(capture_stop_layer));
 }
-
-// ---------------------------------------------------------------- migrated from c.zig
 
 pub const debug = build_opts.debug;
 
@@ -649,8 +642,6 @@ fn formatValue(w: *std.Io.Writer, value: anytype) !void {
     }
 }
 
-// NOTE prefill phase profiler. Compiled out entirely unless -Ddebug (same gate as the other debug
-// hooks: no timestamps, no writes when off). A standalone harness reads the exported totals.
 pub const prof = struct {
     pub const N = 6;
     pub const GEMM = 0;

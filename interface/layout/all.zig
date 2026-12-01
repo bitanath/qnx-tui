@@ -1,6 +1,3 @@
-//! Re-exports every ported `interface/` component, so a build can reach the directory
-//! through a single module while the files keep relative imports among themselves.
-
 pub const status_bar = @import("status_bar.zig");
 pub const toaster = @import("toaster.zig");
 pub const gauge = @import("gauge.zig");

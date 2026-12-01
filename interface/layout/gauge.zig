@@ -1,12 +1,10 @@
-//! `gauge` — sm/md/lg percentage gauge. Port of Queen's `interface/gauge.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
 pub const Size = enum { sm, md, lg };
 
-const FILL = "\u{2588}"; // █
-const EMPTY = "\u{2591}"; // ░
+const FILL = "\u{2588}";
+const EMPTY = "\u{2591}";
 
 pub const Options = struct {
     value: f64,

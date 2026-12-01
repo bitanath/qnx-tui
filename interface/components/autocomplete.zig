@@ -1,8 +1,3 @@
-//! `autocomplete` — a slash-command dropdown, windowed so the selected item stays visible.
-//!
-//! Port of Queen's `components/autocomplete.tsx`. Selection is a parameter (keyboard lives
-//! in the dashboard, which is not built yet).
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -15,7 +10,6 @@ pub const Options = struct {
     border_color: dsl.Color,
     fg: dsl.Color,
     muted_fg: dsl.Color,
-    /// Background (also the active row's foreground), and the active row's background.
     background: dsl.Color,
     primary: dsl.Color,
 };

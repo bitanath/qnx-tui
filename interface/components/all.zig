@@ -1,7 +1,3 @@
-//! Re-exports every ported component, so a build can reach the whole `components/`
-//! directory through a single module (`components`) while the files keep relative
-//! imports among themselves.
-
 pub const badge = @import("badge.zig");
 pub const card = @import("card.zig");
 pub const divider = @import("divider.zig");

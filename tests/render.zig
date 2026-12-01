@@ -1,9 +1,3 @@
-//! QNX render test: drive the real OpenTUI-backed substrate (`dsl`) *and* ported
-//! components end to end on the guest, asserting on the ANSI they emit. No `std.testing`
-//! (unusable on `other`).
-//!
-//! Built and linked by scripts/build.sh; prints frames and `ok:`/`FAIL:` lines.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const components = @import("components");
@@ -43,7 +37,6 @@ const ink = dsl.rgb(0xee, 0xee, 0xee, 0xff);
 const green = dsl.rgb(0x7f, 0xd8, 0x8f, 0xff);
 const red = dsl.rgb(0xe0, 0x6c, 0x75, 0xff);
 
-/// `flexShrink = 0` text node, so a tight column never squeezes it away.
 fn textNode(g: *dsl.Ui, parent: dsl.Node, index: u32, bytes: []const u8, fg: dsl.Color) !dsl.Node {
     const h = try g.node(.text, parent, index);
     try g.setFlexShrink(h, 0);
@@ -51,8 +44,6 @@ fn textNode(g: *dsl.Ui, parent: dsl.Node, index: u32, bytes: []const u8, fg: dsl
     return h;
 }
 
-/// A one-off scene, for components (modals) that paint a full-size overlay and so cannot
-/// share the main gallery.
 const Mini = struct { env: std.process.Environ.Map, owner: *dsl.Context, session: dsl.Session, g: dsl.Ui, root: dsl.Node };
 
 fn openMini(gpa: std.mem.Allocator, w: u32, h: u32) !Mini {
@@ -62,7 +53,7 @@ fn openMini(gpa: std.mem.Allocator, w: u32, h: u32) !Mini {
     try owner.attachSessionRenderer(session, w, h, .{ .env_map = &env });
     var g = dsl.Ui.init(owner, session);
     const root = try g.node(.root, null, 0);
-    try g.style(root, 0, 4, 0, 0, 4, 0); // alignItems = stretch
+    try g.style(root, 0, 4, 0, 0, 4, 0);
     return .{ .env = env, .owner = owner, .session = session, .g = g, .root = root };
 }
 
@@ -101,7 +92,6 @@ export fn main() c_int {
         g.setFgAttrText(bold, "BOLD", green, dsl.Attr.bold) catch fail("bold text");
     }
 
-    // Ported components, drawn through the same substrate.
     _ = components.spinner.build(&g, panel, 2, arena, .{ .frame = 1, .label = "working", .default_color = grey }) catch fail("spinner");
     _ = components.one_line.build(&g, panel, 3, arena, .{ .text = "the quick brown fox jumps over the lazy dog", .width = 16, .fg = ink }) catch fail("one_line");
     _ = components.divider.build(&g, panel, 4, .{ .color = grey, .style = .heavy }) catch fail("divider");
@@ -360,21 +350,21 @@ export fn main() c_int {
     want(out, "hello qnx", "text");
     want(out, "BOLD", "bold run");
     want(out, "\x1b[1m", "bold attribute");
-    want(out, "\u{256d}", "rounded border"); // ╭
+    want(out, "\u{256d}", "rounded border");
     want(out, "48;2;21;21;21", "background fill");
-    want(out, "\u{2819}", "spinner frame"); // ⠙
+    want(out, "\u{2819}", "spinner frame");
     want(out, "working", "spinner label");
-    want(out, "\u{2026}", "one_line ellipsis"); // …
-    want(out, "\u{2501}", "divider rule"); // ━
+    want(out, "\u{2026}", "one_line ellipsis");
+    want(out, "\u{2501}", "divider rule");
     want(out, "lfm3", "key_value value");
-    want(out, "\u{2139}", "alert icon"); // ℹ
+    want(out, "\u{2139}", "alert icon");
     want(out, "Heads up", "alert title");
     want(out, "something happened", "alert message");
-    want(out, "\u{2503}", "banner accent"); // ┃
+    want(out, "\u{2503}", "banner accent");
     want(out, "Note:", "banner title");
-    want(out, "\u{2588}", "progress bar fill"); // █
+    want(out, "\u{2588}", "progress bar fill");
     want(out, "download", "progress label");
-    want(out, "▼", "thinking expanded arrow"); // ▼
+    want(out, "▼", "thinking expanded arrow");
     want(out, "deep thoughts here", "thinking content");
     want(out, "+.50", "matrix value");
     want(out, "today", "matrix column header");
@@ -385,7 +375,7 @@ export fn main() c_int {
     want(out, "export Bee data", "autocomplete description");
     want(out, "prefill", "table row");
     want(out, "104", "table value");
-    want(out, "\u{251c}", "table separator"); // ├
+    want(out, "\u{251c}", "table separator");
     want(out, "alpha item", "wrap_table row");
     want(out, "completed", "wrap_table status");
     want(out, "Tool Approval Required", "tool_approval header");
@@ -393,13 +383,13 @@ export fn main() c_int {
     want(out, "[y] Approve", "tool_approval action");
     want(out, "focus", "status_bar chip");
     want(out, "50%", "gauge value");
-    want(out, "\u{2588}", "heatmap/sparkline block"); // █
+    want(out, "\u{2588}", "heatmap/sparkline block");
     want(out, "cpu", "sparkline label");
     want(out, "w1", "grouped_bars label");
     want(out, "prefill", "bar_chart label");
-    want(out, "\u{25cf}", "line_chart plot"); // ●
+    want(out, "\u{25cf}", "line_chart plot");
     want(out, "latency", "line_chart title");
-    want(out, "\u{25a0}", "pie_chart legend"); // ■
+    want(out, "\u{25a0}", "pie_chart legend");
     want(out, "jan", "dither_area_chart label");
     want(out, "cpu", "chart_panel title");
     want(out, "Title", "markdown heading");
@@ -407,9 +397,8 @@ export fn main() c_int {
     want(out, "Heading", "detail_view heading");
     want(out, "hello there", "detail_view transcript");
     want(out, "Coffee", "search_results title");
-    want(out, "\u{1F41D}", "bee_splash mark"); // 🐝
+    want(out, "\u{1F41D}", "bee_splash mark");
 
-    // Modals paint a full-size overlay, so each gets its own scene.
     {
         var ms = openMini(gpa, 48, 14) catch fail("modal scene");
         _ = components.modal.build(&ms.g, ms.root, 0, arena, .{
@@ -509,7 +498,6 @@ export fn main() c_int {
         want(renderMini(&ms, gpa) catch fail("login render"), "not logged in", "login_card warning");
     }
 
-    // ---- CLI status line (pure ANSI, no scene) ----------------------------
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     const a = fba.allocator();
     const line = cli_status.render(a, .{

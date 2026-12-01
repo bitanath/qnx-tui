@@ -1,5 +1,3 @@
-//! `pie_chart` — block-rasterised pie with legend. Port of Queen's `interface/pie-chart.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
@@ -13,12 +11,11 @@ pub const Options = struct {
     primary: dsl.Color,
     foreground: dsl.Color,
     muted: dsl.Color,
-    /// Queen's `DEFAULT_COLORS`.
     default_colors: []const dsl.Color,
 };
 
-const FULL_BLOCK = "\u{2588}"; // █
-const LEGEND_SQUARE = "\u{25a0}"; // ■
+const FULL_BLOCK = "\u{2588}";
+const LEGEND_SQUARE = "\u{25a0}";
 
 const Cell = struct { char: []const u8 = " ", color: dsl.Color };
 
@@ -81,7 +78,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }
 
-    // pie
     const pie = try g.node(.box, row, 0);
     try g.setFlexDirection(pie, .column);
     try g.setFlexShrink(pie, 0);

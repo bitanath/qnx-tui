@@ -1,15 +1,8 @@
-//! `status_bar` — a one-row hint bar of centred `key · purpose` chips.
-//!
-//! Port of Queen's `interface/status-bar.tsx`. Queen wraps the chips in even
-//! `Columns` with a leading/trailing `Spacer`; here the row grows the two spacers and
-//! each chip is a padded box.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
 pub const Item = struct { key: []const u8, purpose: []const u8 };
 
-/// Queen's default shortcuts.
 pub const default_items = [_]Item{
     .{ .key = "tab", .purpose = "focus" },
     .{ .key = "enter", .purpose = "select" },
@@ -21,9 +14,7 @@ pub const default_items = [_]Item{
 
 pub const Options = struct {
     items: []const Item = &default_items,
-    /// Chip background (Queen: `theme.colors.secondary`).
     secondary: dsl.Color,
-    /// Chip foreground (Queen: `theme.colors.secondaryForeground`).
     secondary_fg: dsl.Color,
 };
 

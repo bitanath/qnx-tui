@@ -1,17 +1,3 @@
-//! The `--tui` interaction harness.
-//!
-//! This is not a chat: it exists to exercise what a real TUI needs on QNX — shortcut keys, a
-//! selection, live updates, and **clicks**. Everything on screen is hardcoded except the state
-//! this file owns (selected section, current theme, refresh counter, last event).
-//!
-//! Clicks are hit-tested against the *engine's* computed layout (`sceneGetLayout`), not against
-//! guessed coordinates, so a click selects exactly what it covers.
-//!
-//!   ↑ ↓ j k    move the selection          1..6   jump to a section
-//!   t / T      next / previous theme       r      refresh
-//!   q Esc ^C   quit
-//!   click       a section row, or a chip in the bottom bar
-
 const std = @import("std");
 const dsl = @import("dsl");
 const views = @import("views");
@@ -39,7 +25,6 @@ const SECTIONS = [_]Section{
     .{ .name = "Settings", .body = "model: chosen at build time\nthink: off   context: 4096" },
 };
 
-/// The theme cycle comes straight from the registry, so this doubles as a themes check.
 fn themeAt(index: usize) theme.Theme {
     return theme.themes[index % theme.themes.len];
 }
@@ -57,8 +42,6 @@ const State = struct {
 };
 
 pub fn run(gpa: std.mem.Allocator, io: std.Io, size: terminal.Size, status: []const u8) !void {
-    // Keys come from the terminal; when stdin carries data (a pipe/command) that is not a tty,
-    // read them from the controlling terminal instead.
     const key_fd: c_int = if (terminal.isTty(0)) 0 else (terminal.openTty() orelse 0);
     var term = try terminal.Terminal.enter(key_fd);
     defer term.leave();
@@ -81,8 +64,6 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, size: terminal.Size, status: []co
 
     var st = State{ .gpa = gpa, .arena = arena, .sc = &sc, .v = &v, .term = &term };
 
-    // One frame before anything else: the first paint is also what solves the layout that
-    // clicks are hit-tested against.
     sync(&st, "ready — try ↑↓, 1-6, t, r, q, or click");
     frame(&st);
 
@@ -93,7 +74,6 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, size: terminal.Size, status: []co
     }
 }
 
-/// Reads one key, refreshing nothing: the loop repaints after each event.
 fn readMaybe(st: *State) !?terminal.Key {
     while (true) {
         if (st.term.readKey()) |key| return key;
@@ -127,9 +107,6 @@ fn handleKey(st: *State, key: terminal.Key) bool {
     return true;
 }
 
-/// Mouse events carry SGR coordinates, which are **1-based**, while the engine's layout rects are
-/// **0-based** — hence the -1. (Verified against a rendered frame: the row drawn at terminal
-/// row 12 has `screenY == 11`.)
 fn handleMouse(st: *State, m: terminal.Mouse) void {
     if (!m.press or m.wheel) return;
     const x: f32 = @floatFromInt(m.x -| 1);
@@ -139,7 +116,7 @@ fn handleMouse(st: *State, m: terminal.Mouse) void {
         hit(st, st.v.sec_search, x, y, 2) or hit(st, st.v.sec_facts, x, y, 3) or
         hit(st, st.v.sec_insights, x, y, 4) or hit(st, st.v.sec_settings, x, y, 5))
     {
-        return; // select() logged it
+        return;
     }
     if (hit(st, st.v.chip_theme, x, y, 0)) {
         cycleTheme(st, 1);
@@ -158,7 +135,6 @@ fn handleMouse(st: *State, m: terminal.Mouse) void {
     log(st, std.fmt.allocPrint(st.arena, "click {d},{d} → nothing", .{ m.x, m.y }) catch "click");
 }
 
-/// `slot` >= 0 means a sidebar row: the click selects that section.
 fn hit(st: *State, node_opt: ?dsl.Node, x: f32, y: f32, slot: i32) bool {
     const node = node_opt orelse return false;
     const rect = st.sc.g.rect(node) catch return false;
@@ -194,7 +170,6 @@ fn log(st: *State, text: []const u8) void {
     sync(st, text);
 }
 
-/// Push the state into the scene: selection styling, pane body, theme name + swatches.
 fn sync(st: *State, event: []const u8) void {
     _ = event;
     for (SECTIONS, 0..) |sec, i| {
@@ -221,8 +196,6 @@ fn sync(st: *State, event: []const u8) void {
     if (st.v.swatch) |node| setSwatches(st, node, t);
 }
 
-/// Four blocks coloured from the theme's palette — proof the registry is real, and that styled
-/// runs work.
 fn setSwatches(st: *State, node: dsl.Node, t: theme.Theme) void {
     const bytes = "███ ███ ███ ███";
     const chunks = [_]dsl.StyledTextChunk{

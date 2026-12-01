@@ -1,7 +1,3 @@
-//! `login_card` — the Bee login card.
-//! Port of Queen's `interface/login-card.tsx` (Bee pairing is stubbed: the phase/url/qr are
-//! inputs).
-
 const std = @import("std");
 const dsl = @import("dsl");
 

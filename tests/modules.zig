@@ -1,12 +1,3 @@
-//! QNX-only test binary for the dependency-free modules (`theme`, `card_spec`).
-//!
-//! No OpenTUI and no `std.testing`: the stock test runner needs `std.debug.print`, which
-//! pulls `std.Io` (unimplemented on `other`). This is a plain program — manual asserts,
-//! results via raw write(2), nonzero exit on failure — built and run by `scripts/build.sh` (see README).
-//!
-//!   ./modules_aarch64le  →  "ok: …" lines, then "ALL OK", exit 0
-//!                            or "FAIL: …", exit 1
-
 const std = @import("std");
 const theme = @import("theme");
 const card_spec = @import("card_spec");
@@ -45,7 +36,6 @@ var scratch: [8192]u8 = undefined;
 var scratch2: [8192]u8 = undefined;
 
 fn checks() void {
-    // ---- theme ------------------------------------------------------------
     const t = theme.default;
     expectStr(t.name, "default", "theme.name");
     expectEq(theme.BorderStyle, t.border.style, theme.BorderStyle.rounded, "theme.border.style");
@@ -60,7 +50,6 @@ fn checks() void {
     expectStr(t.typography.sm, "dim", "theme.typography.sm");
     ok("theme.default matches Queen's palette");
 
-    // ---- theme registry (themes.ts) --------------------------------------
     expectEq(usize, theme.themes.len, 6, "theme.themes.len");
     expectStr(theme.themes[0].name, "default", "themes[0]");
     expectStr(theme.themes[1].name, "purple", "themes[1]");
@@ -78,7 +67,6 @@ fn checks() void {
     expectEq(theme.Rgb, theme.tokyo_night.colors.primary, theme.hex("#7aa2f7"), "tokyo-night.primary");
     ok("theme registry (6 palettes) matches Queen");
 
-    // ---- card_spec --------------------------------------------------------
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     const a = fba.allocator();
 
@@ -102,7 +90,6 @@ fn checks() void {
     expectStr(meter, "\u{2588}\u{2588}\u{2588}\u{2588}\u{2588}\u{2591}\u{2591}\u{2591}\u{2591}\u{2591}", "card_spec.bar");
     ok("card_spec.bar meter");
 
-    // ---- stream_status (CLI spinner + one-line helpers) -------------------
     var fba2 = std.heap.FixedBufferAllocator.init(&scratch2);
     const a2 = fba2.allocator();
 

@@ -1,6 +1,3 @@
-//! `search_results` — ranked hits as selectable cards.
-//! Port of Queen's `components/search-results.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const badge = @import("badge.zig");
@@ -39,7 +36,6 @@ fn accentFor(o: Options, type_: []const u8) dsl.Color {
     return o.border;
 }
 
-/// Split `text` on `**match**` runs and append styled chunks (highlighted / plain).
 fn addMatch(g: *dsl.Ui, h: dsl.Node, arena: std.mem.Allocator, text: []const u8, o: Options) !void {
     var bytes: std.ArrayList(u8) = .empty;
     var chunks: std.ArrayList(dsl.StyledTextChunk) = .empty;
@@ -113,8 +109,8 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
 
             const filled = if (o.show_relevance) @max(@as(usize, 1), @as(usize, @intFromFloat(@round((r.score / max_score) * SCORE_CELLS)))) else 0;
             var bar: std.ArrayList(u8) = .empty;
-            for (0..filled) |_| try bar.appendSlice(arena, "\u{25ae}"); // ▮
-            for (0..(SCORE_CELLS -| filled)) |_| try bar.appendSlice(arena, "\u{25af}"); // ▯
+            for (0..filled) |_| try bar.appendSlice(arena, "\u{25ae}");
+            for (0..(SCORE_CELLS -| filled)) |_| try bar.appendSlice(arena, "\u{25af}");
             const meta = if (o.show_relevance)
                 try std.fmt.allocPrint(arena, "\u{00b7} {s} \u{00b7} {s} {d:.2}", .{ r.when, bar.items, r.score })
             else

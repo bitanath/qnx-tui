@@ -1,15 +1,6 @@
-//! Display-width helpers, ported from Queen's `tui/src/libraries/table-format.ts`.
-//!
-//! Queen's TS delegates width to `Bun.stringWidth`. Here we mirror OpenTUI's own
-//! `src/utf8.zig` implementation (same `uucode` Unicode tables), so the same inputs
-//! measure the same way the renderer will draw them.
-
 const std = @import("std");
 const uucode = @import("uucode");
 
-/// Strip invisible formatting characters (C0/C1 controls except tab/LF/CR, bidi
-/// controls, zero-width and BOM) so measured width matches what a terminal draws.
-/// Mirrors the TS `CONTROL_CHARS` class.
 pub fn isStripped(cp: u21) bool {
     return switch (cp) {
         0x0000...0x0008, 0x000B, 0x000C, 0x000E...0x001F, 0x007F...0x009F => true,
@@ -18,25 +9,20 @@ pub fn isStripped(cp: u21) bool {
     };
 }
 
-/// Width of one code point in terminal columns (0 for combining/ignorable marks).
 pub fn codepointWidth(cp: u21) u2 {
     if (cp == 0) return 0;
-    // C0/C1 controls are sanitized away, but be defensive.
     if (cp < 0x20 or (cp >= 0x7f and cp < 0xa0)) return 0;
 
     switch (uucode.get(.general_category, cp)) {
         .mark_nonspacing, .mark_spacing_combining, .mark_enclosing => return 0,
         else => {},
     }
-    // Terminals draw a default-ignorable code point in no cell, except soft hyphen;
-    // conjoining jamo fillers keep their width (they start a Hangul cluster).
     if (cp != 0x00AD and cp != 0x115F and cp != 0x1160 and uucode.get(.is_default_ignorable, cp)) return 0;
 
     const eaw = uucode.get(.east_asian_width, cp);
     return if (eaw == .fullwidth or eaw == .wide) 2 else 1;
 }
 
-/// Terminal display width of a string. Sanitizes first, then sums code-point widths.
 pub fn displayWidth(value: []const u8) usize {
     var width: usize = 0;
     var view = std.unicode.Utf8View.initUnchecked(value);
@@ -48,7 +34,6 @@ pub fn displayWidth(value: []const u8) usize {
     return width;
 }
 
-/// Append `value` without its stripped formatting characters.
 fn appendSanitized(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value: []const u8) !void {
     var view = std.unicode.Utf8View.initUnchecked(value);
     var it = view.iterator();
@@ -60,14 +45,12 @@ fn appendSanitized(out: *std.ArrayList(u8), allocator: std.mem.Allocator, value:
     }
 }
 
-/// Sanitized copy of `value` (caller owns).
 pub fn sanitize(allocator: std.mem.Allocator, value: []const u8) ![]u8 {
     var out = std.ArrayList(u8).empty;
     try appendSanitized(&out, allocator, value);
     return out.toOwnedSlice(allocator);
 }
 
-/// Truncate to at most `width` display columns, never splitting a wide glyph.
 pub fn truncateDisplay(allocator: std.mem.Allocator, value: []const u8, width: usize) ![]u8 {
     if (width == 0) return allocator.dupe(u8, "");
     var out = std.ArrayList(u8).empty;
@@ -86,7 +69,6 @@ pub fn truncateDisplay(allocator: std.mem.Allocator, value: []const u8, width: u
     return out.toOwnedSlice(allocator);
 }
 
-/// Truncate with a trailing ellipsis that fits inside `width`.
 pub fn ellipsizeDisplay(allocator: std.mem.Allocator, value: []const u8, width: usize) ![]u8 {
     if (width <= 1) return allocator.dupe(u8, "\u{2026}");
     if (displayWidth(value) <= width) return allocator.dupe(u8, value);
@@ -95,7 +77,6 @@ pub fn ellipsizeDisplay(allocator: std.mem.Allocator, value: []const u8, width: 
     return std.mem.concat(allocator, u8, &.{ head, "\u{2026}" });
 }
 
-/// Pad/truncate a cell to `width` display columns with the given alignment (caller owns).
 pub fn padDisplay(
     allocator: std.mem.Allocator,
     value: []const u8,
@@ -127,15 +108,12 @@ pub fn padDisplay(
 
 pub const Align = enum { left, right, center };
 
-/// Word-wrap into lines no wider than `width` display columns. Words wider than the
-/// column are hard-broken. Caller owns the outer slice and every line.
 pub fn wrapDisplay(allocator: std.mem.Allocator, value: []const u8, width: usize) ![][]u8 {
     const clean = try sanitize(allocator, value);
     defer allocator.free(clean);
 
     if (width == 0) return allocator.dupe([]u8, &.{try allocator.dupe(u8, "")});
 
-    // Collapse whitespace runs and trim, mirroring `replace(/\s+/g," ").trim()`.
     var out = std.ArrayList([]u8).empty;
     errdefer {
         for (out.items) |line| allocator.free(line);
@@ -204,14 +182,12 @@ pub fn wrapDisplay(allocator: std.mem.Allocator, value: []const u8, width: usize
     return out.toOwnedSlice(allocator);
 }
 
-// ---------------------------------------------------------------------------
-
 test "displayWidth matches terminal cells for ASCII, CJK and combining marks" {
     const t = std.testing;
     try t.expectEqual(@as(usize, 3), displayWidth("abc"));
-    try t.expectEqual(@as(usize, 2), displayWidth("\u{6f22}")); // 漢 — wide
-    try t.expectEqual(@as(usize, 1), displayWidth("a\u{0301}")); // a + combining acute (mark is zero-width)
-    try t.expectEqual(@as(usize, 0), displayWidth("\u{200b}")); // zero-width space is stripped
+    try t.expectEqual(@as(usize, 2), displayWidth("\u{6f22}"));
+    try t.expectEqual(@as(usize, 1), displayWidth("a\u{0301}"));
+    try t.expectEqual(@as(usize, 0), displayWidth("\u{200b}"));
 }
 
 test "truncate/ellipsize/pad never split a wide glyph" {
@@ -220,7 +196,7 @@ test "truncate/ellipsize/pad never split a wide glyph" {
 
     const cut = try truncateDisplay(a, "ab\u{6f22}cd", 3);
     defer a.free(cut);
-    try t.expectEqualStrings("ab", cut); // the wide glyph needs 2 columns and only 1 remains
+    try t.expectEqualStrings("ab", cut);
 
     const ell = try ellipsizeDisplay(a, "abcdef", 4);
     defer a.free(ell);

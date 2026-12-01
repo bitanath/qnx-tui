@@ -1,5 +1,3 @@
-//! `key_value` — a row of `key value` pairs, keys muted and values bright.
-
 const dsl = @import("dsl");
 
 pub const Pair = struct { key: []const u8, value: []const u8 };
@@ -8,9 +6,7 @@ pub const Options = struct {
     pairs: []const Pair,
     key_fg: dsl.Color,
     value_fg: dsl.Color,
-    /// Cells between a key and its value.
     gap: u32 = 1,
-    /// Cells between one pair and the next.
     pair_gap: u32 = 2,
 };
 

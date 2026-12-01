@@ -1,6 +1,3 @@
-//! `answer_modal` — the answer view: prose, table(s), search cards, a detail, a matrix, or
-//! a pending spinner. Port of Queen's `interface/answer-modal.tsx` (composed).
-
 const std = @import("std");
 const dsl = @import("dsl");
 const components = @import("components");

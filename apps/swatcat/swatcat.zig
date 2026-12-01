@@ -1,21 +1,5 @@
-//! swatcat — a cat-like file viewer for QNX, with a markdown document mode and the interactive
-//! TUI harness. Input can be a file, a pipe, or a command; output is an ANSI frame on a
-//! terminal and plain text when piped.
-//!
-//!   swatcat                 the viewer shell (stub)
-//!   swatcat FILE            show FILE (or `-` for stdin)
-//!   swatcat -- CMD ...      show the output of CMD
-//!   cat FILE | swatcat      show stdin
-//!   swatcat --doc FILE      render FILE (or `-`, or a pipe) as a markdown document
-//!   swatcat --tui           interaction harness: keys + clicks
-//!   swatcat --prompt "TEXT" model answer (plain; tokens as they arrive with --stream)
-//!   swatcat --model PATH    override the GGUF baked into this executable
-//!
-//! Built with LFM by `scripts/build.sh`; the GGUF is appended to this executable, so the binary
-//! is the whole program. $ELTHUR_MODEL / --model still override it.
-
 const std = @import("std");
-const e = @import("elthur");
+const e = @import("agents");
 const dsl = @import("dsl");
 const views = @import("views");
 const scene_mod = @import("scene");
@@ -28,15 +12,12 @@ const llms = @import("llms");
 
 pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 4096 };
 
-/// OpenTUI reads `@import("root").io` at *comptime*, so this must stay a constant.
 var io_threaded: std.Io.Threaded = .init_single_threaded;
 pub const io = io_threaded.io();
 
-/// Deliberately not a flag.
 const MAX_TOKENS: i32 = 8192;
 const SYSTEM = "You are a helpful assistant. Be concise.";
 
-/// Built by `scripts/build.sh`; shown in the view headers.
 const STATUS = "swatcat · " ++ build_model.name ++ " · QNX aarch64le";
 
 const bg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff);
@@ -55,12 +36,6 @@ fn countLines(text: []const u8) usize {
     return if (text[text.len - 1] == '\n') n else n + 1;
 }
 
-// ---------------------------------------------------------------------------
-// framed modes
-// ---------------------------------------------------------------------------
-
-/// The viewer shell: the entry view (`swatcat.html`) with the included status bar
-/// (`swatcat_status.html`) composed into its root.
 fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, body: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
@@ -83,7 +58,6 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     kits.out(scene_mod.renderFrame(&sc, arena, bg));
 }
 
-/// `--doc`: render markdown into the `doc.html` shell.
 fn renderDoc(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, text: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
@@ -100,10 +74,6 @@ fn renderDoc(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
     }) catch {};
     kits.out(scene_mod.renderFrame(&sc, arena, bg));
 }
-
-// ---------------------------------------------------------------------------
-// argv
-// ---------------------------------------------------------------------------
 
 const Mode = enum { shell, prompt, doc, tui, help };
 
@@ -171,13 +141,11 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
         } else if (a.len != 0 and a[0] == '-') {
             return error.BadArgs;
         } else {
-            args.file = a; // first bare path wins
+            args.file = a;
         }
     }
     return args;
 }
-
-// ---------------------------------------------------------------------------
 
 var g_args: Args = undefined;
 
@@ -197,7 +165,7 @@ fn work() void {
 
     kits.note("swatcat: loading baked {s} model\n", .{build_model.name});
     const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
-        kits.note("swatcat: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
+        kits.note("swatcat: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
         _exit(1);
     };
     defer e.model_free(model);
@@ -256,7 +224,6 @@ fn work() void {
     }
 }
 
-/// Treat the empty string as "no path" so `source` falls through to stdin.
 fn optPath(p: []const u8) ?[]const u8 {
     return if (p.len == 0) null else p;
 }

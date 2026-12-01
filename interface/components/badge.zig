@@ -1,12 +1,9 @@
-//! `badge` — a compact label pill: padded box, optional border, one coloured run.
-
 const dsl = @import("dsl");
 
 pub const Options = struct {
     label: []const u8,
     fg: dsl.Color,
     bg: dsl.Color,
-    /// Border colour, or null for a borderless pill.
     border: ?dsl.Color = null,
     style: dsl.BorderStyle = .rounded,
     padding_x: u32 = 1,

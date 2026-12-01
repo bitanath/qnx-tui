@@ -1,9 +1,3 @@
-//! `thinking_block` — a collapsible box showing the model's reasoning.
-//!
-//! Port of Queen's `components/thinking-block.tsx`. `collapsed` is a parameter (Queen
-//! toggles it on mouse-down; the event loop is not built yet), and `streaming` selects the
-//! "Thinking…" header + spinner frame vs. the settled label.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const spinner = @import("spinner.zig");
@@ -21,7 +15,6 @@ pub const Options = struct {
     primary_fg: dsl.Color,
 };
 
-/// `[streaming ? "Thinking…" : label, tokens, duration].filter(Boolean).join(" · ")`.
 fn headerText(arena: std.mem.Allocator, o: Options) ![]u8 {
     var parts: [3][]const u8 = undefined;
     var n: usize = 0;

@@ -1,8 +1,3 @@
-//! Port of Queen's `tui/src/utils/dither-area-utils.ts` — a Bayer-dithered area chart
-//! rasteriser with axes, grid and labels. Dependency-free (std only).
-//!
-//! Colours are hex strings (as in Queen); the drawing component converts them.
-
 const std = @import("std");
 
 pub const DitherColor = enum { green, blue, purple, pink, orange, red, grey };
@@ -71,7 +66,6 @@ fn padStart(allocator: std.mem.Allocator, s: []const u8, width: usize) ![]u8 {
     return out;
 }
 
-/// Rasterise `values` into a `height`×`width` grid (axes/grid/labels as configured).
 pub fn renderDitherArea(allocator: std.mem.Allocator, opts: DitherAreaOptions) ![][]DitherCell {
     const values: []const f64 = if (opts.values.len > 0) opts.values else &[_]f64{0};
     const labels = opts.labels;

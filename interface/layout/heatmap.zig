@@ -1,9 +1,7 @@
-//! `heatmap` — density heatmap. Port of Queen's `interface/heatmap.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 
-const SHADES = [_][]const u8{ "\u{00b7}", "\u{2591}", "\u{2592}", "\u{2593}", "\u{2588}" }; // · ░ ▒ ▓ █
+const SHADES = [_][]const u8{ "\u{00b7}", "\u{2591}", "\u{2592}", "\u{2593}", "\u{2588}" };
 
 pub const Options = struct {
     data: []const []const f64,

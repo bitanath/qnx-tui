@@ -1,22 +1,5 @@
-//! oxtail — a log tailer that takes actions on log behaviour, for QNX.
-//!
-//! STUB: the shell renders (header over a live log pane, plus the included `oxtail_status`
-//! bar). The tail loop, rule matching and action dispatch are TODO — see `renderShell`.
-//! Input can be a file, a pipe, or a command; output is an ANSI frame on a terminal and plain
-//! text when piped.
-//!
-//!   oxtail                  the tailer shell (stub)
-//!   oxtail FILE             tail FILE (or `-` for stdin)
-//!   oxtail -- CMD ...       tail the output of CMD
-//!   cmd | oxtail            tail stdin
-//!   oxtail --csv FILE       render FILE (or `-`, or a pipe) as a width-aligned table
-//!   oxtail --prompt "TEXT"  model answer (plain; tokens as they arrive with --stream)
-//!
-//! Built with Qwen by `scripts/build.sh`; the GGUF is appended to this executable, so the
-//! binary is the whole program. $ELTHUR_MODEL / --model still override it.
-
 const std = @import("std");
-const e = @import("elthur");
+const e = @import("agents");
 const dsl = @import("dsl");
 const views = @import("views");
 const scene_mod = @import("scene");
@@ -28,15 +11,12 @@ const tf = @import("table_format");
 
 pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 4096 };
 
-/// OpenTUI reads `@import("root").io` at *comptime*, so this must stay a constant.
 var io_threaded: std.Io.Threaded = .init_single_threaded;
 pub const io = io_threaded.io();
 
-/// Deliberately not a flag.
 const MAX_TOKENS: i32 = 8192;
 const SYSTEM = "You are a helpful assistant. Be concise.";
 
-/// Built by `scripts/build.sh`; shown in the view headers.
 const STATUS = "oxtail · " ++ build_model.name ++ " · QNX aarch64le";
 
 const bg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff);
@@ -53,12 +33,6 @@ fn countLines(text: []const u8) usize {
     return if (text[text.len - 1] == '\n') n else n + 1;
 }
 
-// ---------------------------------------------------------------------------
-// modes
-// ---------------------------------------------------------------------------
-
-/// The tailer shell: the entry view (`oxtail.html`) with the included status bar
-/// (`oxtail_status.html`) composed into its root.
 fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, text: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
@@ -83,7 +57,6 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     kits.out(scene_mod.renderFrame(&sc, arena, bg));
 }
 
-/// `--csv`: a width-aligned table (already rendered) in the `csv.html` shell.
 fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, aligned: []const u8) !void {
     var sc = try scene_mod.open(gpa, io, size);
     defer sc.deinit();
@@ -122,7 +95,6 @@ fn alignedTable(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
     return tf.renderAligned(arena, headers, aligns, rows);
 }
 
-/// Minimal CSV: comma separated, no quoting, first row is the header.
 fn parseCsv(arena: std.mem.Allocator, text: []const u8) !Csv {
     var lines: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
@@ -146,10 +118,6 @@ fn splitCsvRow(arena: std.mem.Allocator, line: []const u8) ![]const []const u8 {
     while (it.next()) |cell| try cells.append(arena, std.mem.trim(u8, cell, " \t\r"));
     return cells.items;
 }
-
-// ---------------------------------------------------------------------------
-// argv
-// ---------------------------------------------------------------------------
 
 const Mode = enum { shell, prompt, csv, help };
 
@@ -215,13 +183,11 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
         } else if (a.len != 0 and a[0] == '-') {
             return error.BadArgs;
         } else {
-            args.file = a; // first bare path wins
+            args.file = a;
         }
     }
     return args;
 }
-
-// ---------------------------------------------------------------------------
 
 var g_args: Args = undefined;
 
@@ -245,7 +211,7 @@ fn work() void {
 
     kits.note("oxtail: loading baked {s} model\n", .{build_model.name});
     const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
-        kits.note("oxtail: model_create failed (set --model or $ELTHUR_MODEL)\n", .{});
+        kits.note("oxtail: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
         _exit(1);
     };
     defer e.model_free(model);

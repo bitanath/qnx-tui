@@ -214,7 +214,6 @@ fn matmulQ8_0BatchExact(ctx: *c.Context, outs: []const []f32, xs: []const []cons
     return true;
 }
 
-
 fn matmulQuantizedBatchExactInner(ctx: *c.Context, outs: []const []f32, xs: []const []const f32, qw: c.QuantizedTensor, batch_size: usize) void {
     if (qw.local_u8 != null) {
         if (matmulKIntBatchExact(ctx, outs, xs, qw, batch_size)) return;
@@ -263,10 +262,6 @@ pub fn matmulQuantized(ctx: *c.Context, out: []f32, x: []const f32, qw: c.Quanti
     }
 }
 
-// ---------------------------------------------------------------- migrated from kints.zig
-// NOTE: - Integer-activation (Q8) quantization kernels and their entry points. runs i8/i16 MACs (accMul16 / ARM sdot) against the unpacked weights.
-
-
 const q8_0RowDotInt = dequant.q8_0RowDotInt;
 const q4_0RowDotInt = dequant.q4_0RowDotInt;
 const q4_1RowDotInt = dequant.q4_1RowDotInt;
@@ -276,12 +271,9 @@ const q6kRowDotInt = dequant.q6kRowDotInt;
 const q5kRowDotIntBatch = dequant.q5kRowDotIntBatch;
 const q6kRowDotIntBatch = dequant.q6kRowDotIntBatch;
 
-
 const deqRowQ2_K = dequant.deqRowQ2_K;
 const deqRowQ3_K = dequant.deqRowQ3_K;
 
-// NOTE Q8_K activations (llama.cpp/ggml): one f32 scale per 256 values plus per-16 sums.
-//      `xsi` carries the raw integer bsums[2g]+bsums[2g+1] for the integer-accumulating dot4 kernels.
 fn fillQ8K(q8: []u8, q8i8: []i8, dx: ?[]f32, xsum: []f32, xsi: ?[]i32, x: []const f32, cols: usize) void {
     const nb = cols >> 8;
     var qs: [256]i8 = undefined;
@@ -307,7 +299,6 @@ fn fillQ8K(q8: []u8, q8i8: []i8, dx: ?[]f32, xsum: []f32, xsi: ?[]i32, x: []cons
 const KIntDotFn = *const fn ([]const u8, usize, []const u8, []const i8, []const f32, usize) f32; //TODO integer KQuant dot to match Llama.cpp
 const KBatchDotFn = *const fn ([]const u8, usize, []const u8, []const i8, []const f32, []const f32, usize, usize, usize, []const []f32, usize) void;
 
-// NOTE `dot_fn` is comptime so it inlines into the row loop, letting LLVM unroll and overlap independent rows.
 fn KIntTask(comptime dot_fn: KIntDotFn) type {
     return struct {
         out: []f32,
@@ -381,8 +372,6 @@ pub fn matmulQ6_KInt(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []co
     matmulKInt(q6kRowDotInt, null, ctx, out, x, local_u8, local_i8, rows, cols, row_size, 0, deqRowQ6_K);
 }
 
-
-
 // HACK : Note the k quant kernels are not tested here, maybe they work maybe not idk haha
 
 pub fn matmulQ4_0Int(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize, base_offset: usize) void {
@@ -392,9 +381,6 @@ pub fn matmulQ4_0Int(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []co
 pub fn matmulQ4_1Int(ctx: *c.Context, out: []f32, x: []const f32, local_u8: []const u8, local_i8: []const i8, rows: usize, cols: usize, row_size: usize, base_offset: usize) void {
     matmulKInt(q4_1RowDotInt, dequant.vecDotQ4_1SIMD, ctx, out, x, local_u8, local_i8, rows, cols, row_size, base_offset, null);
 }
-
-
-
 
 // HACK : End untested block
 
@@ -567,7 +553,7 @@ pub fn matmulKIntBatchPacked(ctx: *c.Context, outs: []const []f32, xs: []const [
     if (!has_i8mm) return false;
     const kt = kTypeFor(qw.quant_type) orelse return false;
     if ((qw.cols & 255) != 0 or batch_size == 0) return false;
-    if ((qw.rows & 1) != 0) return false; // tile granularity is 2 rows
+    if ((qw.rows & 1) != 0) return false;
     const u8d = qw.local_u8 orelse return false;
     const allocator = ctx.allocator orelse return false;
 
@@ -704,7 +690,7 @@ const V16i = @Vector(16, i8);
 
 const GEMV_CHUNK = 256;
 const GEMV_STAGE_B = true;
-const MIN_ACT_GROUPS = 256; // 8192 columns, sized once and reused
+const MIN_ACT_GROUPS = 256;
 
 const has_dotprod = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .dotprod);
 
@@ -750,7 +736,6 @@ fn prep(x: []const f32, cols: usize) ?Act {
     fillQ8K(a.q8, a.q8i8, a.dx, a.xsum, a.xsi, x, cols);
     return .{ .q8 = a.q8, .q8i8 = a.q8i8, .dx = a.dx, .xsum = a.xsum, .xsi = a.xsi, .cols = cols };
 }
-
 
 inline fn sdot(o_in: V4i, a: V16i, b: V16i) V4i {
     if (comptime has_dotprod) {
@@ -856,7 +841,6 @@ inline fn transpose4(comptime signed: bool, b: [4]V16u) [16]V4f {
     return out;
 }
 
-// NOTE same lane transpose as transpose4 but keeps integer values for speed
 inline fn transpose4Int(comptime signed: bool, b: [4]V16u) [16]V4i {
     const cm: [32]i32 = comptime blk: {
         var m: [32]i32 = undefined;
@@ -909,7 +893,7 @@ fn q5Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             qh0[r] = w[bo[r] + 16 ..][0..16].*;
             qh1[r] = w[bo[r] + 32 ..][0..16].*;
         }
-        const sm = transpose4Int(false, sb); // sm[g] scales, sm[8+g] mins (integers), lane = row
+        const sm = transpose4Int(false, sb);
         var iacc: V4i = @splat(0);
         var imin: V4i = @splat(0);
         inline for (0..8) |g| {
@@ -931,7 +915,6 @@ fn q5Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             iacc += hsum4(l) * sm[g];
             imin += sm[8 + g] * @as(V4i, @splat(a.xsi[gg]));
         }
-        // Q8_K carries one scale per 256-weight block; fold it and the superblock scale once.
         const dxb: V4f = @splat(a.dx[bi * 8]);
         sum += dxb * (d * @as(V4f, @floatFromInt(iacc)) - m * @as(V4f, @floatFromInt(imin)));
     }
@@ -950,7 +933,7 @@ fn q6Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             d[r] = fp16ToFp32(w[bo[r] + 208] | (@as(u16, w[bo[r] + 209]) << 8));
             sb[r] = w[bo[r] + 192 ..][0..16].*;
         }
-        const sv = transpose4Int(true, sb); // signed i8 sub-block scales (integers), lane = row
+        const sv = transpose4Int(true, sb);
         var iacc: V4i = @splat(0);
         // FIXME: Load each ql/qh vector once per (n_val, batch) and reuse it across the 4 sub-blocks.
         inline for (0..2) |n_val| {
@@ -976,7 +959,6 @@ fn q6Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
                 }
             }
         }
-        // NOTE: Q8_K carries one scale per 256-weight block
         sum += d * @as(V4f, @splat(a.dx[bi * 8])) * @as(V4f, @floatFromInt(iacc));
     }
     return sum;
@@ -997,7 +979,7 @@ fn q4Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             m[r] = fp16ToFp32(w[bo[r] + 2] | (@as(u16, w[bo[r] + 3]) << 8));
             sb[r] = @bitCast(q5Words(w, bo[r] + 4));
         }
-        const sm = transpose4(false, sb); // sm[g] scales, sm[8+g] mins, lane = row
+        const sm = transpose4(false, sb);
         inline for (0..8) |g| {
             const gg = bi * 8 + g;
             const ci = g >> 1;
@@ -1045,7 +1027,7 @@ fn q3Dot4(w: []const u8, r0: usize, rs: usize, a: Act) V4f {
             d[r] = fp16ToFp32(w[bo[r] + 108] | (@as(u16, w[bo[r] + 109]) << 8));
             sb[r] = @bitCast(q3UnpackScales(w, bo[r] + 96));
         }
-        const sv = transpose4(true, sb); // 16 sub-block scales (0..63), lane = row
+        const sv = transpose4(true, sb);
         inline for (0..16) |is| {
             const half = is >> 3;
             const second = is & 1;
@@ -1173,7 +1155,6 @@ fn dot4For(t: c.GGML_TYPE) ?Dot4Fn {
 
 const Dot2Fn = *const fn ([]const u8, usize, usize, Act) V2f;
 
-// NOTE Q3_K opts out of dot2 since superblock makes the per-row overhead dominate (measured ~10%)
 fn dot2For(t: c.GGML_TYPE) ?Dot2Fn {
     return switch (t) {
         .Q5_K => q5Dot2,
@@ -1212,7 +1193,6 @@ const GemvTask = struct {
     block: usize = 4,
 
     fn work(t: *GemvTask, _: usize, start: usize, end: usize) void {
-        // Static partition: rows have uniform cost, so an equal chunk range per shard leaves no tail.
         var ci = start;
         while (ci < end) : (ci += 1) {
             var s = t.nseg - 1;
@@ -1249,7 +1229,6 @@ pub var g_prep_ns: u64 = 0;
 pub var g_kernel_ns: u64 = 0;
 pub var g_gemv_bytes: u64 = 0;
 
-// NOTE decode row-block selector: 2 / 4 rows per block (dot2 default). Live config, not debug.
 pub var g_rows: usize = 2;
 pub export fn debug_set_rows(n: usize) void {
     if (instr) g_rows = n;
@@ -1378,9 +1357,6 @@ pub fn gemmBatch(ctx: *c.Context, outs: []const []const []f32, ws: []const c.Qua
     return true;
 }
 
-// ---------------------------------------------------------------- migrated from zig
-
-
 const iV4f = @Vector(4, f32);
 const iV4i = @Vector(4, i32);
 const iV16u = @Vector(16, u8);
@@ -1389,17 +1365,16 @@ const DotLanes = @Vector(4, i32);
 
 pub const has_i8mm = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .i8mm);
 
-pub const ROW_CHUNK: usize = 16; // NOTE Number of weight rows a single work item processes. Multiples of 2 because a tile covers two rows.
+pub const ROW_CHUNK: usize = 16;
 
-pub const KType = enum { q8_0, q6, q5, q4 }; // NOTE Quantised weight formats, ordered by bit width.
+pub const KType = enum { q8_0, q6, q5, q4 };
 
 // FIXME Q8_0-style activations Per-32 scales keep prefill numerically consistent with decode if activations have outlier channels (single scale per 256 goes blind on those).
-// The exact per-32 f32 sums feed the Q4_K/Q5_K min term exactly like the scalar reference.
 pub const KAct = struct {
-    qs: []i8, // [pair][block][32 k8-chunks][t0 8B | t1 8B]
-    dxs: []f32, // [pair][block][8 groups][t0 t1 t0 t1] per-32 activation scales
-    xsm: []f32, // [pair][block][8 groups][t0 t1 t0 t1] exact f32 sums of the 32 values
-    bsx: []i16, // [pair][block][16 sub-blocks][t0 t1 t0 t1] sums of each 16 quantized values
+    qs: []i8,
+    dxs: []f32,
+    xsm: []f32,
+    bsx: []i16,
     nb: usize,
     npairs: usize,
 };
@@ -1412,7 +1387,6 @@ pub const KGemmArgs = struct {
     outs: []const []f32,
 };
 
-// NOTE Q8_0 weights carry an fp16 scale per 32, which cannot fold into the integer accumulation, so each 32-weight group converts once. The win over the old kernel is the pre-interleaved activation panel (no per-group zips).
 fn tileQ8_0(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
@@ -1449,7 +1423,6 @@ fn tileQ8_0(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, a
     return f;
 }
 
-// NOTE Q6_K: 16 sub-blocks of 16 weights, signed 8-bit scale per sub-block, 6-bit values; no min term.
 fn tileQ6(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
@@ -1483,7 +1456,6 @@ fn tileQ6(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
                     const s0: i32 = @as(i8, @bitCast(w[bo0 + 192 + s_idx]));
                     const s1: i32 = @as(i8, @bitCast(w[bo1 + 192 + s_idx]));
                     const sv: iV4i = .{ s0, s0, s1, s1 };
-                    // NOTE Activation group is n_val*4+grp (not the scale index) since n_val selects the 128-value half.
                     const bsl = n_val * 256 + grp * 64 + batch * 32;
                     const g32 = s_idx >> 1;
                     inline for (0..TP) |tp| {
@@ -1504,7 +1476,6 @@ fn tileQ6(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
     return f;
 }
 
-// NOTE Q5_K: 8 sub-blocks of 32 weights with a high bit; 6-bit scale and min folded in integer, per-32 activation sums taken from the per-16 pairs.
 fn tileQ5(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
@@ -1574,7 +1545,6 @@ fn tileQ5(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
     return f;
 }
 
-// NOTE Q4_K is Q5_K without the high bit: 8 sub-blocks of 32 weights, 6-bit scale+min folded in integer, per-32 activation sums taken from the per-16 pairs.
 fn tileQ4(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [TP]iV4f {
     const nb = act.nb;
     const stride = nb * 512;
@@ -1643,8 +1613,6 @@ fn tileQ4(comptime TP: usize, w: []const u8, r0_off: usize, row_size: usize, act
     return f;
 }
 
-
-
 inline fn i8mm_q6Unpack(comptime grp: usize, qa: iV16u, qb: iV16u, qh: iV16u) iV16u {
     const lo_mask: iV16u = @splat(0x0f);
     const mask3: iV16u = @splat(3);
@@ -1670,7 +1638,6 @@ inline fn q5Nib(comptime hi: bool, comptime bit: u8, x: iV16u, qh: iV16u) DotByt
     return @bitCast(nib | hb);
 }
 
-// NOTE Q4_K/Q5_K pack 8 six-bit scales and 8 six-bit mins into 12 bytes. Returns {scales 0-3, scales 4-7, mins 0-3, mins 4-7} as 4 bytes each.
 inline fn i8mm_q5Words(w: []const u8, off: usize) [4]u32 {
     const w0 = i8mm_rd32(w, off);
     const w1 = i8mm_rd32(w, off + 4);
@@ -1687,7 +1654,6 @@ inline fn i8mm_byteOf(word: u32, comptime i: usize) i32 {
     return @intCast((word >> (8 * i)) & 0xff);
 }
 
-// NOTE Q3_K packs 16 6-bit signed scales (biased by 32) into 12 bytes: 4 low nibbles per u32 from aux0/aux1, with the top 2 bits supplied by aux2.
 inline fn i8mm_q3UnpackScales(u8_data: []const u8, sc: usize) [4]u32 {
     const aux0 = i8mm_rd32(u8_data, sc);
     const aux1 = i8mm_rd32(u8_data, sc + 4);
@@ -1705,7 +1671,6 @@ inline fn q3ScaleInt(sv: [4]u32, is: usize) i32 {
     return @as(i32, @as(i8, @bitCast(raw))) - 32;
 }
 
-// NOTE Per-16 quantized activation sums (Q2_K min term).
 inline fn bs16(act: KAct, base: usize, j: usize) iV4i {
     const a: @Vector(4, i16) = act.bsx[(base * 16 + j) * 4 ..][0..4].*;
     return @intCast(a);
@@ -1769,7 +1734,6 @@ fn sweep(comptime kt: KType, comptime TP: usize, a: *const KGemmArgs, row0: usiz
     }
 }
 
-// NOTE Token tiles are the outer loop so the packed activations of one tile stay in L1 while the chunk's weight rows stream past.
 inline fn gemmChunk(comptime kt: KType, a: *const KGemmArgs, row0: usize, nrows: usize) void {
     const np = a.act.npairs;
     var tp0: usize = 0;
@@ -1815,8 +1779,6 @@ pub fn packActsRange(act: KAct, xs: []const []const f32, batch_size: usize, pair
     }
 }
 
-// NOTE Q8_K activations (llama.cpp/ggml): one f32 scale per 256 values plus per-16 sums, matching
-// the decode kernels. Two tokens interleaved in the SMMLA layout; the min term reads xsm = y.d*bsums.
 fn packBlock(act: KAct, x: *const [256]f32, tp: usize, comptime w: usize, bi: usize) void {
     const base = tp * act.nb + bi;
     const qbase = base * 512;
@@ -2145,7 +2107,6 @@ fn tileQ4R(comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, 
     }
     return f;
 }
-
 
 fn tileR(comptime kt: KType, comptime TP: usize, comptime R: usize, w: []const u8, r0_off: usize, row_size: usize, act: KAct, tp0: usize) [R][TP]iV4f {
     return switch (kt) {

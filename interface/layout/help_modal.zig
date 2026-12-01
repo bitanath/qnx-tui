@@ -1,13 +1,9 @@
-//! `help_modal` — the help overlay: commands, keys, about.
-//! Port of Queen's `interface/help-modal.tsx`.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const components = @import("components");
 
 pub const Entry = struct { label: []const u8, text: []const u8 };
 
-/// Queen's `COMMANDS`.
 pub const COMMANDS = [_]Entry{
     .{ .label = "/activity", .text = "recent Bee activity across conversations, summaries, notes, todos, insights" },
     .{ .label = "/today [--context]", .text = "today's brief (calendar + emails); --context for wearable context" },
@@ -88,7 +84,7 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     var c: u32 = 1;
     const intro = try g.node(.text, body, c);
     c += 1;
-    try g.setFgText(intro, "queen — a single-file chat binary: local GGUF inference via the embedded elthur dylib.", o.foreground);
+    try g.setFgText(intro, "queen — a single-file chat binary: local GGUF inference via the embedded agents engine.", o.foreground);
 
     try section(g, body, c, "commands", o);
     c += 1;

@@ -1,19 +1,9 @@
 #!/usr/bin/env bash
-# qnx-tui tests — deploy the two QNX test programs and run them on the guest.
-#
-#   ./tests/test.sh
-#
-#   modules_aarch64le   theme, card_spec, stream_status
-#   render_aarch64le    the substrate + all 30 components, asserting on the ANSI emitted
-#
-# Both are built by scripts/build.sh and run only on QNX: the stock Zig test runner needs
-# `std.debug.print`, which pulls `std.Io` and does not work on `other`, so they are plain
-# programs with manual asserts ("ok: …" lines, nonzero exit on failure).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/interface/build/bin"
-KEY="${QNX_KEY:-$HOME/.qnx_workspace/qemu-key}"
+KEY="${QNX_KEY:-${QNX_ROOT:-$HOME/.qnx/qnx-env}/key/qemu-key}"
 PORT="${QNX_PORT:-2222}"
 HOST="${QNX_HOST:-root@127.0.0.1}"
 

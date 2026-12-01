@@ -1,17 +1,8 @@
 #!/usr/bin/env bash
-# qnx-tui models — fetch the GGUFs the port supports. Exactly two, nothing else.
-#
-#   ./scripts/download.sh            # both
-#   ./scripts/download.sh LFM        # LFM3-1.7B (smaller, faster: the build default)
-#   ./scripts/download.sh Qwen       # Qwen3.5-4B
-#
-# Files land in the repo root, where scripts/build.sh and run.sh expect them. Downloads are
-# resumable (curl -C -) and verified against the expected size, so re-running is cheap.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# name | file | bytes | url
 MODELS=(
   "LFM|LFM3-1.7B-Q5_K_M.gguf|1258663200|https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q5_K_M.gguf"
   "Qwen|Qwen3.5-4B-Q5_K_M.gguf|3143656608|https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q5_K_M.gguf"

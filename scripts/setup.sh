@@ -1,19 +1,14 @@
 #!/usr/bin/env bash
-# qnx-tui environment setup — the parts that are not the build and not a run.
-#
-#   ./scripts/setup.sh            colima + qnx-qsc container + the guest, then wait for ssh
-#   ./scripts/setup.sh --boot     boot the guest only (what run.sh calls if it is down)
-#   ./scripts/setup.sh --qemu     build the ISV-patched QEMU that makes HVF work
-#
-# Everything here persists across reboots; run.sh re-runs --boot if the guest is down.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SDP="${QNX_SDP:-/home/bitan/.qnx800}"          # path as seen inside the container
-KEY="${QNX_KEY:-$HOME/.qnx_workspace/qemu-key}"
+QNX_ROOT="${QNX_ROOT:-$HOME/.qnx/qnx-env}"
+CNT_HOME="${QNX_CNT_HOME:-$(printf '%s' "$HOME" | sed -E 's|^/Users/|/home/|')}"
+SDP="${QNX_SDP:-$CNT_HOME/.qnx/qnx-env/sdp}"   # path as seen inside the container
+KEY="${QNX_KEY:-$QNX_ROOT/key/qemu-key}"
 PORT="${QNX_PORT:-2222}"
 HOST="${QNX_HOST:-root@127.0.0.1}"
-WORK="${QNX_WORK:-$HOME/.qnx_workspace/qemu-aarch64le/output}"
+WORK="${QNX_WORK:-$QNX_ROOT/guest/output}"
 SMP="${SMP:-8}"
 MEM="${MEM:-10240}"
 
@@ -23,7 +18,6 @@ guest() { ssh "${SSH[@]}" "$HOST" "$@"; }
 
 step() { printf '\n== [%s] %s ==\n' "$1" "$2"; }
 
-# ---------------------------------------------------------------------------
 boot_guest() {
   step 3/3 "guest (QEMU + HVF)"
   if guest ':' 2>/dev/null; then
@@ -31,7 +25,7 @@ boot_guest() {
     return 0
   fi
 
-  local qemu="$HOME/qemu-hvf/bin/qemu-system-aarch64" accel cpu
+  local qemu="$QNX_ROOT/qemu/bin/qemu-system-aarch64" accel cpu
   if [ -x "$qemu" ]; then
     accel="${ACCEL:-hvf}"; cpu="${CPU:-host}"
   else
@@ -67,12 +61,11 @@ boot_guest() {
   exit 1
 }
 
-# ---------------------------------------------------------------------------
 build_qemu() {
   step 1/1 "build the ISV-patched QEMU (HVF needs it)"
   local version="${QEMU_VERSION:-8.2.2}"
-  local work="${QEMU_BUILD_DIR:-$HOME/qemu-build}"
-  local prefix="${PREFIX:-$HOME/qemu-hvf}"
+  local work="${QEMU_BUILD_DIR:-$QNX_ROOT/qemu-build}"
+  local prefix="${PREFIX:-$QNX_ROOT/qemu}"
   local jobs="${JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 8)}"
 
   mkdir -p "$work"; cd "$work"
@@ -81,9 +74,6 @@ build_qemu() {
   [ -d "qemu-$version" ] || tar xf "qemu-$version.tar.xz"
   cd "qemu-$version"
 
-  # Apple's HVF reports MMIO data aborts with no instruction syndrome (ESR_EL2.ISV == 0)
-  # for post-indexed/pair/SIMD accesses, which is how QNX's out32s() compiles; upstream
-  # QEMU asserts. The patch decodes and emulates the access instead.
   if patch -p1 --forward --dry-run < "$ROOT/qemu-hvf-isv0.patch" >/dev/null 2>&1; then
     patch -p1 < "$ROOT/qemu-hvf-isv0.patch"
   else
@@ -103,7 +93,6 @@ build_qemu() {
   "$prefix/bin/qemu-system-aarch64" --version | head -1
 }
 
-# ---------------------------------------------------------------------------
 case "${1:-}" in
   --boot) boot_guest ;;
   --qemu) build_qemu ;;

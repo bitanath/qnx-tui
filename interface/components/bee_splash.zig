@@ -1,9 +1,3 @@
-//! `bee_splash` — the launch splash: a centered bee mark, spinner and status line.
-//!
-//! Queen's `components/bee-splash.tsx` is a 384-line animated software rasteriser (160px
-//! bee art with wings and blinking). This is the simplified port: the same composition
-//! (spinner + one-line status under a bee mark) without the animated rasteriser.
-
 const std = @import("std");
 const dsl = @import("dsl");
 const spinner = @import("spinner.zig");

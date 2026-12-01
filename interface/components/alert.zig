@@ -1,8 +1,3 @@
-//! `alert` — a bordered notice with an icon, title and message.
-//!
-//! Port of Queen's `components/alert.tsx`. The variant colour is resolved by the caller
-//! (from the theme), so this stays theme-agnostic like the other components.
-
 const dsl = @import("dsl");
 
 pub const Variant = enum { success, @"error", warning, info };
@@ -18,14 +13,12 @@ fn iconFor(v: Variant) []const u8 {
 
 pub const Options = struct {
     variant: Variant = .info,
-    /// Variant colour (Queen: `theme.colors.success` / `.error` / `.warning` / `.info`).
     color: dsl.Color,
     muted_fg: dsl.Color,
     body_fg: dsl.Color,
     title: ?[]const u8 = null,
     message: ?[]const u8 = null,
     appendix: ?[]const u8 = null,
-    /// Overrides the variant's default icon.
     icon: ?[]const u8 = null,
     bordered: bool = true,
     border_style: dsl.BorderStyle = .rounded,
@@ -40,7 +33,6 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, options: Options) !dsl.No
     if (options.padding_x != 0) try g.setPadding(box, .horizontal, @floatFromInt(options.padding_x));
     if (options.bordered) try g.border(box, options.color, 15, options.border_style);
 
-    // header row: bold icon, optional bold title
     const row = try g.node(.box, box, 0);
     try g.setFlexDirection(row, .row);
     try g.setGap(row, .all, 1);
