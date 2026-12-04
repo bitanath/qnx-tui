@@ -1,6 +1,6 @@
 const std = @import("std");
 const dsl = @import("dsl");
-const stream = @import("stream_status");
+const stream = @import("streaming_status");
 
 pub const Options = struct {
     text: []const u8,

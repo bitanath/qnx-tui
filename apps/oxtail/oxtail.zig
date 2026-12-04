@@ -15,7 +15,7 @@ var io_threaded: std.Io.Threaded = .init_single_threaded;
 pub const io = io_threaded.io();
 
 const MAX_TOKENS: i32 = 8192;
-const SYSTEM = "You are a helpful assistant. Be concise.";
+const SYSTEM = "You are a helpful assistant. Be concise and precise with your responses.";
 
 const STATUS = "oxtail · " ++ build_model.name ++ " · QNX aarch64le";
 
@@ -66,6 +66,42 @@ fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
     const content = v.content orelse return error.NoContent;
     try sc.g.setFgText(try sc.g.node(.text, content, 0), aligned, ink);
     kits.out(scene_mod.renderFrame(&sc, arena, bg));
+}
+
+fn runSlog2(arena: std.mem.Allocator, limit: usize) !void {
+    const records = try kits.slog2.parseAll(arena, null, limit);
+    var buf: std.ArrayList(u8) = .empty;
+    for (records) |r| {
+        const line = try std.fmt.allocPrint(arena, "{s}\t{s}\t{s}\n", .{
+            kits.slog2.severityName(r.severity), r.buffer, r.payload,
+        });
+        try buf.appendSlice(arena, line);
+    }
+    kits.out(buf.items);
+    kits.note("oxtail: slog2 {d} records\n", .{records.len});
+}
+
+const FollowCtx = struct {
+    ring: *kits.tail.LineRing,
+    fn on(self: *FollowCtx, chunk: []const u8) bool {
+        self.ring.push(chunk) catch return false;
+        return true;
+    }
+};
+
+fn runFollow(arena: std.mem.Allocator, path: []const u8) !void {
+    const r = try kits.resource.Resource.init(arena, path);
+    defer r.deinit();
+    var ring = kits.tail.LineRing.init(arena, 1000);
+    var ctx = FollowCtx{ .ring = &ring };
+    var tmp: [4096]u8 = undefined;
+    var f = kits.tail.Follower.init(r.fd);
+    f.follow(&tmp, &ctx, FollowCtx.on, 20);
+    try ring.flush();
+    for (ring.items()) |line| {
+        kits.out(line);
+        kits.out("\n");
+    }
 }
 
 const Csv = struct {
@@ -119,16 +155,18 @@ fn splitCsvRow(arena: std.mem.Allocator, line: []const u8) ![]const []const u8 {
     return cells.items;
 }
 
-const Mode = enum { shell, prompt, csv, help };
+const Mode = enum { shell, prompt, csv, slog2, follow, help };
 
 const Args = struct {
     mode: Mode = .shell,
     prompt: []const u8 = "",
     csv: []const u8 = "",
     file: []const u8 = "",
+    follow: []const u8 = "",
     cmd: ?[]const u8 = null,
     model: ?[]const u8 = null,
     stream: bool = false,
+    limit: usize = 100,
 
     fn label(self: Args) []const u8 {
         if (self.cmd != null) return "<command>";
@@ -145,8 +183,11 @@ const USAGE =
     \\  oxtail FILE             tail FILE (or `-` for stdin)
     \\  oxtail -- CMD ...       tail the output of CMD
     \\  oxtail --csv FILE       render FILE as a width-aligned table
+    \\  oxtail --follow FILE    tail FILE live (exits after ~2s idle)
+    \\  oxtail --slog2          read the live QNX slog2 buffers
     \\  oxtail --prompt "TEXT"  model answer (plain; tokens as they arrive with --stream)
     \\
+    \\  --limit N               max slog2 records (default 100)
     \\  --model PATH            override the GGUF baked into this executable
     \\  --stream                print tokens as they arrive
     \\  -h, --help              this text
@@ -175,6 +216,17 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             i += 1;
             args.csv = std.mem.span(argv[i]);
             args.mode = .csv;
+        } else if (std.mem.eql(u8, a, "--slog2")) {
+            args.mode = .slog2;
+        } else if (std.mem.eql(u8, a, "--follow")) {
+            if (i + 1 >= n) return error.BadArgs;
+            i += 1;
+            args.follow = std.mem.span(argv[i]);
+            args.mode = .follow;
+        } else if (std.mem.eql(u8, a, "--limit")) {
+            if (i + 1 >= n) return error.BadArgs;
+            i += 1;
+            args.limit = std.fmt.parseInt(usize, std.mem.span(argv[i]), 10) catch return error.BadArgs;
         } else if (std.mem.eql(u8, a, "--")) {
             args.cmd = try kits.joinArgs(std.heap.page_allocator, argv[i + 1 .. n]);
             break;
@@ -206,6 +258,21 @@ fn work() void {
 
     if (g_args.mode == .help) {
         kits.out(USAGE);
+        return;
+    }
+
+    if (g_args.mode == .slog2) {
+        runSlog2(arena, g_args.limit) catch |e2| {
+            kits.note("oxtail: --slog2 failed ({s})\n", .{@errorName(e2)});
+            _exit(1);
+        };
+        return;
+    }
+    if (g_args.mode == .follow) {
+        runFollow(arena, g_args.follow) catch |e2| {
+            kits.note("oxtail: --follow failed ({s})\n", .{@errorName(e2)});
+            _exit(1);
+        };
         return;
     }
 
@@ -266,6 +333,7 @@ fn work() void {
             kits.note("oxtail: generated {d} tokens\n", .{summary.generated_tokens});
             if (std.c.getenv("QNX_TUI_STATS") != null) kits.reportStats("oxtail", summary);
         },
+        .slog2, .follow => {},
         .help => {},
     }
 }

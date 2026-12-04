@@ -100,6 +100,12 @@ pub const name = "$2";
 EOF
 }
 
+write_flags_zig() { # <path> <true|false>
+  cat > "$1" <<EOF
+pub const selftest = $2;
+EOF
+}
+
 if [ "$CLEAN" = 1 ]; then
   echo "clean: removing generated build artifacts (keeping $B/model.zig)"
   if [ -d "$B" ]; then
@@ -117,6 +123,8 @@ mkdir -p "$B" "$B/obj" "$B/bin"
 echo "   cleared objects, generated views, libraries/zig-lib, uucode tables (bin/ kept)"
 
 write_model_zig "$B/model.zig" "$MODEL_NAME"
+write_flags_zig "$B/flags_framework.zig" false
+write_flags_zig "$B/flags_probe.zig" true
 echo "   framework model: $MODEL_NAME ($MODEL_FILE)"
 for n in "${APPS[@]}"; do
   echo "   app $n model: $(app_model "$n")"
@@ -178,19 +186,24 @@ SCENE_MODULES=(
 )
 SPEC=( -Mspec="$ROOT/interface/layout/card_spec.zig" )
 THEME=( -Mtheme="$ROOT/interface/theme/theme.zig" )
-WIDTH=( --dep uucode -Mwidth="$ROOT/interface/library/width.zig" )
+WIDTH=( --dep uucode -Mwidth="$ROOT/interface/library/table_width.zig" )
 TABLE=( --dep width -Mtable_format="$ROOT/interface/library/table_format.zig" )
-STREAM=( -Mstream_status="$ROOT/interface/utils/stream_status.zig" )
-COMPONENTS=( --dep dsl --dep spec --dep stream_status --dep width --dep table_format \
+STREAM=( -Mstreaming_status="$ROOT/interface/utils/streaming_status.zig" )
+COMPONENTS=( --dep dsl --dep spec --dep streaming_status --dep width --dep table_format \
   -Mcomponents="$ROOT/interface/components/all.zig" )
 SESSION_MODULE=( --dep dsl --dep views --dep theme --dep scene --dep terminal \
   -Msession="$ROOT/interface/app/session.zig" )
-KITS=( --dep agents --dep llms --dep terminal -Mkits="$ROOT/interface/app/kits.zig" )
-SPARK=( -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
-DITHER=( -Mdither_area_utils="$ROOT/interface/utils/dither_area_utils.zig" )
-IFACE=( --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_area_utils --dep theme \
+KITS=( --dep agents --dep llms --dep terminal \
+  --dep qnx_resource --dep qnx_tail --dep qnx_slog2 \
+  -Mkits="$ROOT/interface/app/kits.zig" \
+  -Mqnx_resource="$ROOT/interface/library/qnx_resource.zig" \
+  -Mqnx_tail="$ROOT/interface/library/qnx_tail.zig" \
+  -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
+SPARK=( --dep dither_utils -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
+DITHER=( -Mdither_utils="$ROOT/interface/utils/dither_utils.zig" )
+IFACE=( --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_utils --dep theme \
   -Minterface="$ROOT/interface/layout/all.zig" )
-CLI=( --dep stream_status -Mcli_status="$ROOT/interface/utils/cli_status.zig" )
+CLI=( --dep streaming_status -Mcli_status="$ROOT/interface/components/cli_status.zig" )
 OT=( "${OT_CORE[@]}" "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" \
   "${COMPONENTS[@]}" "${STREAM[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" "${CLI[@]}" )
 
@@ -207,11 +220,12 @@ echo "   kernels: -mcpu=$MCPU (dotprod/i8mm/fullfp16 gate the GEMM paths)"
 if [ "$BUILD_FRAMEWORK" = 1 ]; then
   echo "   qnx-tui (smoke test, model $MODEL)"
   zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_$ARCH.o" \
-    --dep agents --dep build_opts --dep model \
+    --dep agents --dep build_opts --dep model --dep build_flags \
     -Mroot="$ROOT/interface/app/main.zig" \
     --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
-    -Mmodel="$B/model.zig"
+    -Mmodel="$B/model.zig" \
+    -Mbuild_flags="$B/flags_framework.zig"
 fi
 
 for n in "${APPS[@]}"; do
@@ -254,21 +268,17 @@ for n in "${APPS[@]}"; do
     "${MORE[@]}" "${EXTRA[@]}"
 done
 
-echo "   modules (theme, card_spec, stream_status — no OpenTUI)"
-zig_obj "$ROOT/tests/modules.zig" "$B/obj/modules_$ARCH.o" \
-  --dep theme --dep card_spec --dep stream_status -Mroot="$ROOT/tests/modules.zig" \
-  -Mtheme="$ROOT/interface/theme/theme.zig" \
-  -Mcard_spec="$ROOT/interface/layout/card_spec.zig" \
-  -Mstream_status="$ROOT/interface/utils/stream_status.zig"
-
-echo "   render (substrate + components + interface)"
-zig_obj "$ROOT/tests/render.zig" "$B/obj/render_$ARCH.o" \
-  --dep dsl --dep components --dep interface --dep cli_status -Mroot="$ROOT/tests/render.zig" \
+echo "   qnx-tui_selftest (main.zig --selftest, full UI, no model)"
+zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_selftest_$ARCH.o" \
+  --dep agents --dep build_opts --dep model --dep build_flags \
+  --dep dsl --dep components --dep interface --dep cli_status \
+  --dep spec --dep streaming_status --dep theme \
+  -Mroot="$ROOT/interface/app/main.zig" \
+  --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
+  -Mbuild_opts="$Q/build_opts_qnx.zig" \
+  -Mmodel="$B/model.zig" \
+  -Mbuild_flags="$B/flags_probe.zig" \
   "${OT[@]}"
-
-echo "   stub (pipe / command test helper)"
-zig_obj "$ROOT/tests/stub.zig" "$B/obj/stub_$ARCH.o" \
-  -Mroot="$ROOT/tests/stub.zig"
 
 ls -l "$B/obj"/*.o | awk '{printf "   %8.1f KB  %s\n", $5/1024, $9}'
 
@@ -278,7 +288,7 @@ CROOT="$(hostpath "$ROOT")"
 UI_BINS=""
 [ "$BUILD_FRAMEWORK" = 1 ] && UI_BINS="qnx-tui"
 for n in "${APPS[@]}"; do UI_BINS="$UI_BINS $n"; done
-UI_BINS="$UI_BINS render"
+UI_BINS="$UI_BINS qnx-tui_selftest"
 docker exec qnx-qsc bash -c "
   set -e
   source '$SDP_C/qnxsdp-env.sh' >/dev/null 2>&1
@@ -303,14 +313,9 @@ docker exec qnx-qsc bash -c "
   ntoaarch64-gcc -c libraries/qnx/opentui/qnx_shims.c -o '$CB/obj/yoga/shims.o'
   UI_OBJS='$CB/obj/yoga/'*.o
 
-  echo '   linking modules (no UI)'
-  qcc -V$QCC_V '$CB/obj/modules_$ARCH.o' -o '$CB/bin/modules_$ARCH' -lm
-  echo '   linking stub (no UI)'
-  qcc -V$QCC_V '$CB/obj/stub_$ARCH.o' -o '$CB/bin/stub_$ARCH' -lm
-
   for b in $UI_BINS; do
     echo \"   linking \$b\"
-    qcc -V$QCC_V '$CB/obj/'\$b'_$ARCH.o' \$UI_OBJS -o '$CB/bin/'\$b'_$ARCH' -lm -lc++ -lsocket
+    qcc -V$QCC_V '$CB/obj/'\$b'_$ARCH.o' \$UI_OBJS -o '$CB/bin/'\$b'_$ARCH' -lm -lc++ -lsocket -lslog2parse
   done
 
   file '$CB/bin/'*_$ARCH | sed 's/^/   /'

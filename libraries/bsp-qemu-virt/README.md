@@ -33,7 +33,7 @@ make                      # -> install/aarch64le/boot/sys/startup-qemu-virt
 ```
 
 The resulting startup is installed into the SDP's `aarch64le/boot/sys/`, and the IFS is then
-built with `mkifs` (see `amanaplanacanalpanama.md` §8 for the full recipe).
+built with `mkifs` (see the repository `README.rst`, "Guest image", for the full recipe).
 
 ## HVF works — but only with a QEMU patch
 
@@ -49,5 +49,5 @@ Cause: Apple's Hypervisor.framework reports data aborts on MMIO with **no instru
 syndrome** (`ESR_EL2.ISV == 0`) when the access is made by a post/pre-indexed load or store,
 a load/store pair, or a SIMD access. QNX's MMIO helpers (e.g. `out32s()`) compile to
 post-indexed stores, so the first GIC distributor write trips it. The patch makes QEMU decode
-the faulting instruction and emulate the access itself. See §10 of the plan for the
-diagnosis and the measured numbers.
+the faulting instruction and emulate the access itself. See `qemu-hvf-isv0.patch` and the
+repository `README.rst` ("Distribute") for the build and distribution flow.

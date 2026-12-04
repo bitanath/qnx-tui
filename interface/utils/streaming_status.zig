@@ -68,6 +68,7 @@ fn firstUnitsEnd(s: []const u8, units: usize) usize {
 }
 
 pub fn tailClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![]u8 {
+    //FIXME clip the last section to keep all generated text on one line showing only the start
     const clean = try collapseWs(allocator, text);
     defer allocator.free(clean);
     if (width <= 1) return allocator.dupe(u8, "");
@@ -82,6 +83,7 @@ pub fn tailClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![
 }
 
 pub fn headClip(allocator: std.mem.Allocator, text: []const u8, width: usize) ![]u8 {
+    //FIXME clip the start section to keep all generated text on one line showing only the end
     const clean = try collapseWs(allocator, text);
     defer allocator.free(clean);
     if (width <= 1) return allocator.dupe(u8, "");

@@ -1,6 +1,32 @@
 const std = @import("std");
 
 pub const DitherColor = enum { green, blue, purple, pink, orange, red, grey };
+pub const DitherVariant = enum { gradient, dotted, hatched, solid }; //HACK dotted and hatched look better on everything
+
+const BAYER4 = [4][4]u8{
+    .{ 0, 8, 2, 10 },
+    .{ 12, 4, 14, 6 },
+    .{ 3, 11, 1, 9 },
+    .{ 15, 7, 13, 5 },
+};
+
+pub fn clampF(v: f64, lo: f64, hi: f64) f64 {
+    return @max(lo, @min(hi, v));
+}
+
+pub fn ditherChar(density: f64, variant: DitherVariant, x: usize, y: usize) []const u8 {
+    const threshold = (@as(f64, @floatFromInt(BAYER4[y % 4][x % 4])) + 0.5) / 16.0;
+    const level = clampF(density * 1.2 - threshold * 0.2, 0, 1);
+    if (variant == .solid) return "\u{2588}";
+    if (level <= threshold * 0.68) return " ";
+    if (variant == .dotted) return if (level > 0.82) "\u{2022}" else "\u{00b7}";
+    if (variant == .hatched) return if ((x + y) % 2 == 0) "\u{2571}" else "\u{2572}";
+    if (level > 0.88) return "\u{2588}";
+    if (level > 0.68) return "\u{2593}";
+    if (level > 0.46) return "\u{2592}";
+    if (level > 0.26) return "\u{2591}";
+    return "\u{00b7}";
+}
 
 pub const DITHER_PALETTE = [_]struct { key: []const u8, hex: []const u8 }{
     .{ .key = "blue", .hex = "#3590f3" },
@@ -12,7 +38,7 @@ pub const DITHER_PALETTE = [_]struct { key: []const u8, hex: []const u8 }{
     .{ .key = "red", .hex = "#f04646" },
 };
 
-pub const AreaVariant = enum { gradient, dotted, hatched, solid };
+pub const AreaVariant = DitherVariant;
 
 pub const DitherCell = struct {
     char: []const u8,
@@ -32,31 +58,6 @@ pub const DitherAreaOptions = struct {
     axis_color: []const u8,
     grid_color: []const u8,
 };
-
-const BAYER4 = [4][4]u8{
-    .{ 0, 8, 2, 10 },
-    .{ 12, 4, 14, 6 },
-    .{ 3, 11, 1, 9 },
-    .{ 15, 7, 13, 5 },
-};
-
-fn clampF(v: f64, lo: f64, hi: f64) f64 {
-    return @max(lo, @min(hi, v));
-}
-
-fn ditherChar(density: f64, variant: AreaVariant, x: usize, y: usize) []const u8 {
-    const threshold = (@as(f64, @floatFromInt(BAYER4[y % 4][x % 4])) + 0.5) / 16.0;
-    const level = clampF(density * 1.2 - threshold * 0.2, 0, 1);
-    if (variant == .solid) return "\u{2588}";
-    if (level <= threshold * 0.68) return " ";
-    if (variant == .dotted) return if (level > 0.82) "\u{2022}" else "\u{00b7}";
-    if (variant == .hatched) return if ((x + y) % 2 == 0) "\u{2571}" else "\u{2572}";
-    if (level > 0.88) return "\u{2588}";
-    if (level > 0.68) return "\u{2593}";
-    if (level > 0.46) return "\u{2592}";
-    if (level > 0.26) return "\u{2591}";
-    return "\u{00b7}";
-}
 
 fn padStart(allocator: std.mem.Allocator, s: []const u8, width: usize) ![]u8 {
     if (s.len >= width) return allocator.dupe(u8, s);

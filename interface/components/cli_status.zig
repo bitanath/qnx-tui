@@ -1,7 +1,7 @@
 const std = @import("std");
-const stream = @import("stream_status");
+const stream = @import("streaming_status");
 
-pub const frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+pub const frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }; //MARK loading indicator hoo haa
 
 pub fn frame(index: usize) []const u8 {
     return frames[index % frames.len];

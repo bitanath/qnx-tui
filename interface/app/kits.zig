@@ -3,6 +3,11 @@ const e = @import("agents");
 const llms = @import("llms");
 const terminal = @import("terminal");
 
+//MARK: - QNX-native read primitives, shared by every app.
+pub const resource = @import("qnx_resource");
+pub const tail = @import("qnx_tail");
+pub const slog2 = @import("qnx_slog2");
+
 pub fn out(m: []const u8) void {
     _ = std.c.write(1, m.ptr, m.len);
 }
@@ -47,8 +52,12 @@ pub fn reportStats(prefix: []const u8, s: llms.Summary) void {
     });
     note("{s}: prefill {d} tok in {d:.2}s = {d:.1} tok/s | decode {d} tok in {d:.2}s = {d:.1} tok/s\n", .{
         prefix,
-        s.prefill_tokens, secs(s.ttft_ns),  tokPerSec(s.prefill_tokens, s.ttft_ns),
-        decode_tokens,    secs(decode_ns),   tokPerSec(decode_tokens, decode_ns),
+        s.prefill_tokens,
+        secs(s.ttft_ns),
+        tokPerSec(s.prefill_tokens, s.ttft_ns),
+        decode_tokens,
+        secs(decode_ns),
+        tokPerSec(decode_tokens, decode_ns),
     });
 }
 

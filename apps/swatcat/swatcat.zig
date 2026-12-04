@@ -172,7 +172,7 @@ fn work() void {
 
     switch (g_args.mode) {
         .shell => {
-            const input = kits.readIfPresent(arena, optPath(g_args.file), g_args.cmd) catch |e2| {
+            const input = readShellInput(arena) catch |e2| {
                 kits.note("swatcat: input failed ({s})\n", .{@errorName(e2)});
                 _exit(1);
             };
@@ -226,6 +226,15 @@ fn work() void {
 
 fn optPath(p: []const u8) ?[]const u8 {
     return if (p.len == 0) null else p;
+}
+
+/// A plain path is read through the QNX resource client (any /dev, /proc, /net
+/// object); stdin and `-- CMD` keep the streaming path.
+fn readShellInput(arena: std.mem.Allocator) !?[]u8 {
+    if (g_args.cmd == null and g_args.file.len != 0 and !std.mem.eql(u8, g_args.file, "-")) {
+        return try kits.resource.read(arena, g_args.file, kits.resource.default_cap);
+    }
+    return try kits.readIfPresent(arena, optPath(g_args.file), g_args.cmd);
 }
 
 fn workThread() void {

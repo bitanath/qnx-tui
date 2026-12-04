@@ -1,6 +1,6 @@
 const std = @import("std");
 const dsl = @import("dsl");
-const dither = @import("dither_area_utils");
+const dither = @import("dither_utils");
 
 pub const Point = struct { value: f64, label: []const u8 = "" };
 

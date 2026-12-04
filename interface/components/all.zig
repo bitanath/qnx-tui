@@ -19,4 +19,3 @@ pub const markdown = @import("markdown.zig");
 pub const modal = @import("modal.zig");
 pub const detail_view = @import("detail_view.zig");
 pub const search_results = @import("search_results.zig");
-pub const bee_splash = @import("bee_splash.zig");

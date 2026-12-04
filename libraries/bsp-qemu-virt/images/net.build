@@ -1,0 +1,28 @@
+###############################################################################
+### Networking (from joexue/qemu-virt BSP; mkqnximage's aarch64 IFS omits these)
+###############################################################################
+/sbin/io-sock=io-sock
+/sbin/ifconfig=ifconfig
+/sbin/route=route
+/sbin/sysctl=sysctl
+[uid=0 gid=0 perms=4755] /sbin/ping=ping
+/sbin/pfctl=pfctl
+/sbin/dhcpcd=dhcpcd
+/lib/dll/devs-vtnet_mmio=devs-vtnet_mmio.so
+/lib/dll/devs-vtnet_mmio-diag=devs-vtnet_mmio-diag.so
+/lib/dll/mods-phy.so=mods-phy.so
+/lib/dll/mods-pci.so=mods-pci.so
+/lib/dll/mods-usb.so=mods-usb.so
+/lib/dll/mods-fdt.so=mods-fdt.so
+/lib/dll/mods-phy_fdt.so=mods-phy_fdt.so
+/lib/libsocket.so=libsocket.so
+/lib/libjail.so=libjail.so
+/usr/lib/libfdt.so=libfdt.so
+/usr/lib/libedit.so=libedit.so
+/usr/lib/libexpat.so=libexpat.so
+/usr/lib/librpc.so.2=librpc.so.2
+/usr/lib/libxo.so.0=libxo.so.0
+/lib/dll/devr-virtio.so=devr-virtio.so
+/usr/sbin/arp=arp
+/usr/sbin/devctl=devctl
+/usr/sbin/devinfo=devinfo
