@@ -40,12 +40,13 @@ if [ -n "${GHCR_TOKEN:-}" ]; then
   printf '%s' "$GHCR_TOKEN" | oras login ghcr.io -u "${GHCR_USER:-bitanath}" --password-stdin
 fi
 revision="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+source="$(git -C "$ROOT" remote get-url origin 2>/dev/null || echo "$ROOT")"
 ( cd "$stage" && oras push "$REGISTRY:$TAG" \
   --artifact-type application/vnd.qnx-tui.qemu.binary \
   --annotation "org.opencontainers.image.title=qemu-system-aarch64" \
   --annotation "org.opencontainers.image.version=$VERSION" \
   --annotation "org.opencontainers.image.revision=$revision" \
-  --annotation "org.opencontainers.image.source=$ROOT" \
+  --annotation "org.opencontainers.image.source=$source" \
   --annotation "dev.qnx-tui.platform=macos/arm64" \
   --annotation "dev.qnx-tui.patch=isv0" \
   --annotation "dev.qnx-tui.qemu-version=$("$BIN" --version | head -1)" \
