@@ -19,12 +19,77 @@ pub fn note(comptime fmt: []const u8, args: anytype) void {
     err(std.fmt.bufPrint(&buf, fmt, args) catch return);
 }
 
+pub var debug: bool = false;
+
+/// Diagnostics — only written when the app was started with --debug.
+pub fn dbg(comptime fmt: []const u8, args: anytype) void {
+    if (debug) note(fmt, args);
+}
+
+const CTimespec = extern struct { sec: i64, nsec: i64 };
+extern "c" fn nanosleep(rqtp: *const CTimespec, rmtp: ?*CTimespec) c_int;
+
+fn sleepMs(ms: u64) void {
+    const req = CTimespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
+    _ = nanosleep(&req, null);
+}
+
+/// A tiny stderr spinner for blocking work (e.g. model load). It only runs when
+/// stderr is a terminal, and `stop()` erases its line, so pipelines stay clean.
+pub const Spinner = struct {
+    thread: ?std.Thread = null,
+    stop_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+    const frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+
+    fn run(self: *Spinner) void {
+        var i: usize = 0;
+        while (!self.stop_flag.load(.acquire)) {
+            var buf: [8]u8 = undefined;
+            const s = std.fmt.bufPrint(&buf, "\r{s}", .{frames[i % frames.len]}) catch buf[0..0];
+            err(s);
+            i += 1;
+            sleepMs(80);
+        }
+    }
+
+    pub fn start(self: *Spinner) void {
+        if (!terminal.isTty(2)) return;
+        self.thread = std.Thread.spawn(.{}, run, .{self}) catch null;
+    }
+
+    /// Stops the spinner and clears its line. Safe to call even if it never started.
+    pub fn stop(self: *Spinner) void {
+        const t = self.thread orelse return;
+        self.stop_flag.store(true, .release);
+        t.join();
+        self.thread = null;
+        err("\r\x1b[2K");
+    }
+};
+
+/// Writes a one-shot rendered frame and restores the terminal state the frame
+/// renderer changed: it hides the cursor, and the one-shot path has no teardown
+/// to show it again, so we do it here (plus reset SGR).
+pub fn outFrame(m: []const u8) void {
+    out(m);
+    out("\x1b[?25h\x1b[0m");
+}
+
 pub const PrintSink = struct {
-    print: bool,
+    stream: bool,
+    gpa: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+
+    /// `stream`: tokens go straight out. Otherwise they are collected and
+    /// written once on `done`. Either way the whole reply is printed.
     pub fn emit(self: *PrintSink, event: llms.Event) !void {
         switch (event) {
             .token => |chunk| {
-                if (self.print) out(chunk);
+                if (self.stream) out(chunk) else try self.buf.appendSlice(self.gpa, chunk);
+            },
+            .done => {
+                if (!self.stream) out(self.buf.items);
             },
             else => {},
         }

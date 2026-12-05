@@ -84,8 +84,10 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         }
     }
 
+    var next: u32 = 2;
     if (o.args.len > 0) {
-        const col = try g.node(.box, box, 2);
+        const col = try g.node(.box, box, next);
+        next += 1;
         try g.setFlexDirection(col, .column);
         try g.setMargin(col, .top, 1);
         try plain(g, col, 0, "Arguments:", o.muted);
@@ -100,7 +102,7 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
     }
 
     {
-        const row = try g.node(.box, box, 3);
+        const row = try g.node(.box, box, next);
         try g.setFlexDirection(row, .row);
         try g.setGap(row, .all, 2);
         try g.setMargin(row, .top, 1);

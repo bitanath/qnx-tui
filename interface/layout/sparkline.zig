@@ -54,5 +54,26 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         c += 1;
         try g.setFgText(t, bytes.items, o.color);
     }
+
+    // x axis
+    {
+        const axis = try g.node(.box, col, c);
+        c += 1;
+        try g.setFlexDirection(axis, .row);
+        var abuf: std.ArrayList(u8) = .empty;
+        try abuf.appendSlice(arena, "\u{2514}");
+        for (0..o.width) |_| try abuf.appendSlice(arena, "\u{2500}");
+        try g.setFgText(try g.node(.text, axis, 0), abuf.items, o.muted);
+
+        const lbl = try g.node(.box, col, c);
+        try g.setFlexDirection(lbl, .row);
+        var lbuf: std.ArrayList(u8) = .empty;
+        try lbuf.appendSlice(arena, "0");
+        const last = try std.fmt.allocPrint(arena, "{d}", .{o.data.len - 1});
+        const target = o.width + 1;
+        if (1 + last.len < target) for (0..(target - 1 - last.len)) |_| try lbuf.append(arena, ' ');
+        try lbuf.appendSlice(arena, last);
+        try g.setFgText(try g.node(.text, lbl, 0), lbuf.items, o.muted);
+    }
     return col;
 }

@@ -1,0 +1,26 @@
+<column grow="1" fill="#0a0a0a" padding="1" gap="1">
+  <row gap="1">
+    <Badge variant="success">Active</Badge>
+    <Badge variant="warning">Degraded</Badge>
+    <Tag removable="true">beta</Tag>
+    <Link href="https://termcn.dev">docs</Link>
+    <spinner frame="1" label="working"/>
+  </row>
+
+  <row gap="2">
+    <column gap="1">
+      <Alert variant="info" title="Note">kitchen sink</Alert>
+      <key-value pairs="model:lfm3;tok/s:36"/>
+      <progress-bar value="72" label="sync"/>
+    </column>
+    <column gap="1" grow="1">
+      <directory-tree heading="src"/>
+      <diff-view/>
+    </column>
+  </row>
+
+  <row gap="1">
+    <table width="34"/>
+    <bar-chart width="26"/>
+  </row>
+</column>

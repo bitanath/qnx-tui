@@ -102,7 +102,7 @@ fn handleKey(st: *State, key: terminal.Key) bool {
         .enter, .tab, .left, .right => log(st, "key (unbound)"),
         .backspace => log(st, "key backspace (unbound)"),
         .mouse => |m| handleMouse(st, m),
-        .esc, .ctrl_c => return false,
+        .esc, .ctrl_c, .ctrl_q => return false,
     }
     return true;
 }

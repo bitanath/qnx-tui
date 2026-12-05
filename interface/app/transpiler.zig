@@ -209,6 +209,13 @@ const Parser = struct {
             return .{ .tag = tag, .attrs = attrs.items, .runs = try self.parseRuns(tag), .line = line };
         }
 
+        const structural_container = std.mem.eql(u8, tag, "box") or
+            std.mem.eql(u8, tag, "column") or std.mem.eql(u8, tag, "row");
+
+        if (!structural_container) {
+            return try self.parseMixed(tag, attrs.items, line);
+        }
+
         var children: std.ArrayList(Node) = .empty;
         while (true) {
             self.skipTrivia();
@@ -226,6 +233,63 @@ const Parser = struct {
             try children.append(self.arena, try self.parseElement());
         }
         return .{ .tag = tag, .attrs = attrs.items, .children = children.items, .line = line };
+    }
+
+    // A component tag may hold literal text and `{holes}`, child elements, or
+    // both (e.g. a Badge with text, or a Card with nested rows).
+    fn parseMixed(self: *Parser, tag: []const u8, attrs: []const Attr, line: u32) error{ ParseFailed, OutOfMemory }!Node {
+        var children: std.ArrayList(Node) = .empty;
+        var runs: std.ArrayList(Run) = .empty;
+        var lit: std.ArrayList(u8) = .empty;
+
+        while (true) {
+            if (self.i >= self.src.len) return self.fail("unterminated `<component>`");
+            if (self.at(0) == '<' and self.at(1) == '/') {
+                _ = self.advance();
+                _ = self.advance();
+                const close = try self.takeName();
+                if (!std.mem.eql(u8, close, tag)) return self.fail("mismatched close tag");
+                self.skipTrivia();
+                try self.expect('>', "expected `>`");
+                break;
+            }
+            if (self.at(0) == '<') {
+                if (lit.items.len != 0) {
+                    try runs.append(self.arena, .{ .literal = lit.items });
+                    lit = .empty;
+                }
+                try children.append(self.arena, try self.parseElement());
+                continue;
+            }
+            const c = self.at(0).?;
+            if (c == '{' and self.at(1) == '{') {
+                _ = self.advance();
+                _ = self.advance();
+                try lit.append(self.arena, '{');
+                continue;
+            }
+            if (c == '}' and self.at(1) == '}') {
+                _ = self.advance();
+                _ = self.advance();
+                try lit.append(self.arena, '}');
+                continue;
+            }
+            if (c == '{') {
+                if (lit.items.len != 0) {
+                    try runs.append(self.arena, .{ .literal = lit.items });
+                    lit = .empty;
+                }
+                _ = self.advance();
+                const name = try self.takeName();
+                try self.expect('}', "expected `}` to close the placeholder");
+                try runs.append(self.arena, .{ .hole = name });
+                continue;
+            }
+            try lit.append(self.arena, self.advance());
+        }
+        if (lit.items.len != 0) try runs.append(self.arena, .{ .literal = lit.items });
+        trimRuns(runs.items);
+        return .{ .tag = tag, .attrs = attrs, .children = children.items, .runs = runs.items, .line = line };
     }
 
     fn parseRuns(self: *Parser, tag: []const u8) error{ ParseFailed, OutOfMemory }![]const Run {
@@ -283,6 +347,17 @@ const Parser = struct {
         return runs.items;
     }
 };
+
+fn trimRuns(runs: []Run) void {
+    if (runs.len == 0) return;
+    if (runs[0] == .literal) {
+        runs[0] = .{ .literal = std.mem.trimStart(u8, runs[0].literal, " \t\r\n") };
+    }
+    const last = runs.len - 1;
+    if (runs[last] == .literal) {
+        runs[last] = .{ .literal = std.mem.trimEnd(u8, runs[last].literal, " \t\r\n") };
+    }
+}
 
 pub fn parse(arena: std.mem.Allocator, src: []const u8, diag: *Diagnostic) !Document {
     var p = Parser{ .src = src, .arena = arena, .diag = diag };
@@ -375,6 +450,7 @@ const Emitter = struct {
     next_tmp: u32 = 0,
     depth: u32 = 0,
     uses_alloc: bool = false,
+    uses_components: bool = false,
 
     fn line(self: *Emitter, text: []const u8) !void {
         for (0..self.depth) |_| try self.out.appendSlice(self.gpa, "    ");
@@ -505,12 +581,15 @@ const Emitter = struct {
     }
 
     fn emitNode(self: *Emitter, node: Node, parent: []const u8, index_expr: []const u8, is_root: bool) anyerror![]const u8 {
-        const kind = elementKind(node.tag) orelse {
-            self.diag.* = .{ .line = node.line, .col = 1, .message = "unknown element" };
-            return error.UnsupportedElement;
-        };
+        if (elementKind(node.tag)) |kind| {
+            return self.emitStructural(node, kind, parent, index_expr, is_root);
+        }
+        return self.emitComponent(node, parent, index_expr, is_root);
+    }
+
+    fn emitStructural(self: *Emitter, node: Node, kind: ElementKind, parent: []const u8, index_expr: []const u8, is_root: bool) anyerror![]const u8 {
         for (node.attrs) |a| {
-            if (attrKind(node.tag, a.name) == null) {
+            if (attrKind(node.tag, a.name) == null and !isComponentAttr(a.name)) {
                 self.diag.* = .{ .line = a.line, .col = 1, .message = "unknown attribute for this element" };
                 return error.UnsupportedAttribute;
             }
@@ -529,21 +608,7 @@ const Emitter = struct {
             index_expr,
         }));
 
-        if (node.attr("id")) |a| {
-            const name = switch (a.value) {
-                .string, .ident => |t| t,
-                else => return self.bad(a.line, "`id` must be a literal name"),
-            };
-            if (name.len == 0 or !isNameStart(name[0])) return self.bad(a.line, "`id` must be a Zig identifier");
-            for (name) |c| {
-                if (!isNameChar(c)) return self.bad(a.line, "`id` must be a Zig identifier");
-            }
-            for (self.views.items) |seen| {
-                if (std.mem.eql(u8, seen, name)) return self.bad(a.line, "duplicate `id`");
-            }
-            try self.views.append(self.arena, name);
-            try self.line(try std.fmt.allocPrint(self.arena, "views.{s} = {s};", .{ name, id }));
-        }
+        if (node.attr("id")) |a| try self.registerId(a, id);
 
         const mark = self.out.items.len;
 
@@ -614,6 +679,14 @@ const Emitter = struct {
             try self.line(try std.fmt.allocPrint(self.arena, "try g.border({s}, {s}, {s}, {s});", .{ id, c, sides, style }));
         }
 
+        // The raw <box> becomes the themed termcn Box when component-only
+        // attributes are present (variant / bordered).
+        if (std.mem.eql(u8, node.tag, "box") and (node.attr("variant") != null or node.attr("bordered") != null)) {
+            self.uses_components = true;
+            const attrs_lit = try self.attrsLiteral(node);
+            try self.line(try std.fmt.allocPrint(self.arena, "try ui.decorateBox(g, {s}, &.{{{s}}});", .{ id, attrs_lit }));
+        }
+
         if (kind == .text) try self.emitText(node, id);
 
         for (node.children, 0..) |child, i| {
@@ -626,9 +699,68 @@ const Emitter = struct {
         return id;
     }
 
-    fn emitText(self: *Emitter, node: Node, id: []const u8) !void {
-        const fg: ?[]const u8 = if (node.attr("fg")) |a| try self.colorValue(a.value, a.line) else null;
+    fn registerId(self: *Emitter, a: Attr, id: []const u8) !void {
+        const name = switch (a.value) {
+            .string, .ident => |t| t,
+            else => return self.bad(a.line, "`id` must be a literal name"),
+        };
+        if (name.len == 0 or !isNameStart(name[0])) return self.bad(a.line, "`id` must be a Zig identifier");
+        for (name) |c| {
+            if (!isNameChar(c)) return self.bad(a.line, "`id` must be a Zig identifier");
+        }
+        for (self.views.items) |seen| {
+            if (std.mem.eql(u8, seen, name)) return self.bad(a.line, "duplicate `id`");
+        }
+        try self.views.append(self.arena, name);
+        try self.line(try std.fmt.allocPrint(self.arena, "views.{s} = {s};", .{ name, id }));
+    }
 
+    fn emitComponent(self: *Emitter, node: Node, parent: []const u8, index_expr: []const u8, is_root: bool) anyerror![]const u8 {
+        self.uses_components = true;
+        self.uses_alloc = true;
+
+        const id = try std.fmt.allocPrint(self.arena, "n{d}", .{self.next_var});
+        self.next_var += 1;
+
+        const attrs_lit = try self.attrsLiteral(node);
+        const text_expr = (try self.textExpr(node)) orelse "null";
+
+        try self.line(try std.fmt.allocPrint(self.arena, "const {s} = (try ui.build(g, {s}, {s}, a, \"{s}\", &.{{{s}}}, {s})) orelse try g.node(.box, {s}, {s});", .{
+            id, parent, index_expr, node.tag, attrs_lit, text_expr, parent, index_expr,
+        }));
+
+        if (node.attr("id")) |a| try self.registerId(a, id);
+
+        const mark = self.out.items.len;
+        for (node.children, 0..) |child, i| {
+            _ = try self.emitNode(child, id, try std.fmt.allocPrint(self.arena, "{d}", .{i}), false);
+        }
+        if (!is_root and !mentions(self.out.items[mark..], id)) {
+            try self.line(try std.fmt.allocPrint(self.arena, "_ = {s};", .{id}));
+        }
+        return id;
+    }
+
+    fn attrsLiteral(self: *Emitter, node: Node) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for (node.attrs, 0..) |a, i| {
+            if (i != 0) try out.appendSlice(self.arena, ", ");
+            try out.appendSlice(self.arena, try std.fmt.allocPrint(self.arena, ".{{ .name = \"{s}\", .value = {s} }}", .{
+                a.name, try self.attrValueExpr(a),
+            }));
+        }
+        return out.items;
+    }
+
+    fn attrValueExpr(self: *Emitter, a: Attr) ![]const u8 {
+        return switch (a.value) {
+            .hole => |name| std.fmt.allocPrint(self.arena, "args.{s}", .{try self.arg(name, .text, a.line)}),
+            .string => |t| std.fmt.allocPrint(self.arena, "\"{s}\"", .{try zigEscape(self.arena, t, false)}),
+            .ident, .number => |t| std.fmt.allocPrint(self.arena, "\"{s}\"", .{t}),
+        };
+    }
+
+    fn textExpr(self: *Emitter, node: Node) !?[]const u8 {
         var holes: usize = 0;
         var literal_len: usize = 0;
         for (node.runs) |r| switch (r) {
@@ -637,20 +769,28 @@ const Emitter = struct {
         };
 
         if (holes == 0) {
-            const text: []const u8 = if (literal_len == 0) "" else node.runs[0].literal;
-            const expr = try std.fmt.allocPrint(self.arena, "\"{s}\"", .{try zigEscape(self.arena, text, false)});
-            try self.setText(id, expr, fg);
-            return;
+            if (literal_len == 0) return null;
+            var lit: std.ArrayList(u8) = .empty;
+            for (node.runs) |r| switch (r) {
+                .literal => |l| try lit.appendSlice(self.arena, l),
+                .hole => {},
+            };
+            const trimmed = std.mem.trim(u8, lit.items, " \t\r\n");
+            if (trimmed.len == 0) return null;
+            const s: []const u8 = try std.fmt.allocPrint(self.arena, "\"{s}\"", .{try zigEscape(self.arena, trimmed, false)});
+            return s;
         }
 
         if (holes == 1 and literal_len == 0) {
+            var out: ?[]const u8 = null;
             for (node.runs) |r| switch (r) {
-                .hole => |name| try self.setText(id, try std.fmt.allocPrint(self.arena, "args.{s}", .{
-                    try self.arg(name, .text, node.line),
-                }), fg),
+                .hole => |name| {
+                    const e: []const u8 = try std.fmt.allocPrint(self.arena, "args.{s}", .{try self.arg(name, .text, node.line)});
+                    out = e;
+                },
                 .literal => {},
             };
-            return;
+            if (out) |e| return e;
         }
 
         self.uses_alloc = true;
@@ -670,7 +810,14 @@ const Emitter = struct {
         try self.line(try std.fmt.allocPrint(self.arena, "const {s} = try std.fmt.allocPrint(a, \"{s}\", .{{{s}}});", .{
             tmp, fmt.items, arglist.items,
         }));
-        try self.setText(id, tmp, fg);
+        const result: []const u8 = tmp;
+        return result;
+    }
+
+    fn emitText(self: *Emitter, node: Node, id: []const u8) !void {
+        const fg: ?[]const u8 = if (node.attr("fg")) |a| try self.colorValue(a.value, a.line) else null;
+        const expr = (try self.textExpr(node)) orelse "\"\"";
+        try self.setText(id, expr, fg);
     }
 
     fn setText(self: *Emitter, id: []const u8, value: []const u8, fg: ?[]const u8) !void {
@@ -682,8 +829,11 @@ const Emitter = struct {
     }
 };
 
-fn mentions(haystack: []const u8, name: []const u8) bool {
-    var i: usize = 0;
+fn isComponentAttr(name: []const u8) bool {
+    return std.mem.eql(u8, name, "variant") or std.mem.eql(u8, name, "bordered");
+}
+
+fn mentions(haystack: []const u8, name: []const u8) bool {    var i: usize = 0;
     while (std.mem.indexOfPos(u8, haystack, i, name)) |p| {
         const end = p + name.len;
         if (end >= haystack.len or !std.ascii.isAlphanumeric(haystack[end])) return true;
@@ -718,6 +868,7 @@ fn zigEscape(arena: std.mem.Allocator, bytes: []const u8, for_format: bool) ![]c
 pub const Options = struct {
     source_name: []const u8 = "<stdin>",
     module_path: []const u8 = "dsl",
+    components_module: []const u8 = "interface",
     fn_name: []const u8 = "build",
 };
 
@@ -739,6 +890,7 @@ pub fn emit(gpa: std.mem.Allocator, arena: std.mem.Allocator, doc: Document, opt
     try e.line("");
     try e.line(try std.fmt.allocPrint(arena, "const dsl = @import(\"{s}\");", .{options.module_path}));
     try e.line("const std = @import(\"std\");");
+    try e.line(try std.fmt.allocPrint(arena, "const ui = @import(\"{s}\");", .{options.components_module}));
     try e.line("");
     try e.line("/// Handles for elements tagged `id=\"name\"`, so a live view can update them.");
     try e.line("pub const Views = struct {");
@@ -791,6 +943,7 @@ pub fn main(init: std.process.Init) !void {
 
     var out_dir: []const u8 = "build";
     var module: []const u8 = "dsl";
+    var components_module: []const u8 = "interface";
     var inputs: std.ArrayList([]const u8) = .empty;
     defer inputs.deinit(gpa);
 
@@ -805,6 +958,10 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= argv.len) return error.BadArgs;
             module = std.mem.span(argv[i]);
+        } else if (std.mem.eql(u8, a, "--components-module")) {
+            i += 1;
+            if (i >= argv.len) return error.BadArgs;
+            components_module = std.mem.span(argv[i]);
         } else if (std.mem.startsWith(u8, a, "--")) {
             toStderr(io, "transpile-ui: unknown flag\n");
             return error.BadArgs;
@@ -840,6 +997,7 @@ pub fn main(init: std.process.Init) !void {
         transpile(gpa, src, .{
             .source_name = in_path,
             .module_path = module,
+            .components_module = components_module,
         }, &out, &diag) catch |err| {
             report(io, in_path, diag.line, diag.message, err);
             failures += 1;

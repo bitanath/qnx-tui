@@ -17,6 +17,7 @@ pub const Options = struct {
     variant: Variant = .info,
     color: dsl.Color,
     muted_fg: dsl.Color,
+    body_fg: dsl.Color,
     text: []const u8,
     icon: ?[]const u8 = null,
     title: ?[]const u8 = null,
@@ -52,12 +53,12 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         const title = try g.node(.text, line, child);
         child += 1;
         const composed = try std.fmt.allocPrint(arena, "{s}:", .{t});
-        try g.setFgAttrText(title, composed, options.color, dsl.Attr.bold);
+        try g.setFgAttrText(title, composed, options.body_fg, dsl.Attr.bold);
     }
 
     const text = try g.node(.text, line, child);
     try g.setFlexShrink(text, 0);
-    try g.setFgText(text, options.text, options.color);
+    try g.setFgText(text, options.text, options.body_fg);
 
     if (options.dismissible) {
         const hint = try g.node(.text, body, 1);

@@ -54,7 +54,7 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     if (hv.stream) |node| try sc.g.setFgText(node, text, ink);
 
     // TODO: tail `text` live, match rules, dispatch actions, update sv.{rules,actions}.
-    kits.out(scene_mod.renderFrame(&sc, arena, bg));
+    kits.outFrame(scene_mod.renderFrame(&sc, arena, bg));
 }
 
 fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, aligned: []const u8) !void {
@@ -65,7 +65,7 @@ fn renderCsv(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
     _ = try views.csv.build(&sc.g, root, 0, arena, .{ .title = "table", .subtitle = label }, &v);
     const content = v.content orelse return error.NoContent;
     try sc.g.setFgText(try sc.g.node(.text, content, 0), aligned, ink);
-    kits.out(scene_mod.renderFrame(&sc, arena, bg));
+    kits.outFrame(scene_mod.renderFrame(&sc, arena, bg));
 }
 
 fn runSlog2(arena: std.mem.Allocator, limit: usize) !void {
@@ -78,7 +78,7 @@ fn runSlog2(arena: std.mem.Allocator, limit: usize) !void {
         try buf.appendSlice(arena, line);
     }
     kits.out(buf.items);
-    kits.note("oxtail: slog2 {d} records\n", .{records.len});
+    kits.dbg("oxtail: slog2 {d} records\n", .{records.len});
 }
 
 const FollowCtx = struct {
@@ -155,6 +155,8 @@ fn splitCsvRow(arena: std.mem.Allocator, line: []const u8) ![]const []const u8 {
     return cells.items;
 }
 
+const STREAM = false; // false: collect then print once; true: stream tokens
+
 const Mode = enum { shell, prompt, csv, slog2, follow, help };
 
 const Args = struct {
@@ -165,7 +167,7 @@ const Args = struct {
     follow: []const u8 = "",
     cmd: ?[]const u8 = null,
     model: ?[]const u8 = null,
-    stream: bool = false,
+    debug: bool = false,
     limit: usize = 100,
 
     fn label(self: Args) []const u8 {
@@ -185,11 +187,11 @@ const USAGE =
     \\  oxtail --csv FILE       render FILE as a width-aligned table
     \\  oxtail --follow FILE    tail FILE live (exits after ~2s idle)
     \\  oxtail --slog2          read the live QNX slog2 buffers
-    \\  oxtail --prompt "TEXT"  model answer (plain; tokens as they arrive with --stream)
+    \\  oxtail --prompt "TEXT"  model answer
     \\
     \\  --limit N               max slog2 records (default 100)
     \\  --model PATH            override the GGUF baked into this executable
-    \\  --stream                print tokens as they arrive
+    \\  --debug                 print diagnostics to stderr
     \\  -h, --help              this text
     \\
 ;
@@ -204,8 +206,8 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             if (i + 1 >= n) return error.BadArgs;
             i += 1;
             args.model = std.mem.span(argv[i]);
-        } else if (std.mem.eql(u8, a, "--stream")) {
-            args.stream = true;
+        } else if (std.mem.eql(u8, a, "--debug")) {
+            args.debug = true;
         } else if (std.mem.eql(u8, a, "--prompt")) {
             if (i + 1 >= n) return error.BadArgs;
             i += 1;
@@ -252,9 +254,10 @@ fn work() void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    kits.debug = g_args.debug;
 
     const size = terminal.size();
-    kits.note("oxtail: terminal {d}x{d}\n", .{ size.w, size.h });
+    kits.dbg("oxtail: terminal {d}x{d}\n", .{ size.w, size.h });
 
     if (g_args.mode == .help) {
         kits.out(USAGE);
@@ -275,13 +278,6 @@ fn work() void {
         };
         return;
     }
-
-    kits.note("oxtail: loading baked {s} model\n", .{build_model.name});
-    const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
-        kits.note("oxtail: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
-        _exit(1);
-    };
-    defer e.model_free(model);
 
     switch (g_args.mode) {
         .shell => {
@@ -316,11 +312,21 @@ fn work() void {
             }
         },
         .prompt => {
+            var spinner = kits.Spinner{};
+            spinner.start();
+            const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
+                spinner.stop();
+                kits.note("oxtail: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
+                _exit(1);
+            };
+            spinner.stop();
+            defer e.model_free(model);
+
             var prompt = g_args.prompt;
             if (prompt.len == 0 and !terminal.isTty(0)) {
                 prompt = kits.readStdinTrimmed(arena) catch "";
             }
-            var sink = kits.PrintSink{ .print = g_args.stream };
+            var sink = kits.PrintSink{ .stream = STREAM, .gpa = arena };
             const summary = llms.run(arena, io, model, .{
                 .messages = &.{.{ .role = "user", .content = prompt }},
                 .system = SYSTEM,
@@ -329,8 +335,8 @@ fn work() void {
                 kits.note("oxtail: --prompt failed ({s})\n", .{@errorName(e2)});
                 _exit(1);
             };
-            if (g_args.stream) kits.out("\n");
-            kits.note("oxtail: generated {d} tokens\n", .{summary.generated_tokens});
+            kits.out("\n");
+            kits.dbg("oxtail: generated {d} tokens\n", .{summary.generated_tokens});
             if (std.c.getenv("QNX_TUI_STATS") != null) kits.reportStats("oxtail", summary);
         },
         .slog2, .follow => {},

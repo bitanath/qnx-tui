@@ -6,7 +6,7 @@ extern "c" fn close(fd: c_int) c_int;
 
 const O_RDONLY: c_int = 0;
 
-/// Default ceiling for `readAll` (8 MiB).
+//XXX Default ceiling for `readAll` is  8 MiB.
 pub const default_cap: usize = 8 << 20;
 
 pub const Resource = struct {

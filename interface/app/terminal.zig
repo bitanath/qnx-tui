@@ -88,6 +88,7 @@ pub const Key = union(enum) {
     backspace,
     tab,
     ctrl_c,
+    ctrl_q,
     char: u8,
     mouse: Mouse,
 };
@@ -198,6 +199,7 @@ pub const Terminal = struct {
             break :blk switch (s[0]) {
                 0x1b => .esc,
                 0x03 => .ctrl_c,
+                0x11 => .ctrl_q,
                 0x0d, 0x0a => .enter,
                 0x7f, 0x08 => .backspace,
                 0x09 => .tab,
@@ -265,7 +267,7 @@ fn parseMouse(s: []const u8) ?ParsedMouse {
 
 pub fn isQuit(k: Key) bool {
     return switch (k) {
-        .esc, .ctrl_c => true,
+        .esc, .ctrl_c, .ctrl_q => true,
         .char => |c| c == 'q',
         else => false,
     };

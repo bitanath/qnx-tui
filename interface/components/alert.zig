@@ -26,27 +26,25 @@ pub const Options = struct {
     padding_y: u32 = 0,
 };
 
+/// Icon, title and message on one line.
 pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, options: Options) !dsl.Node {
     const box = try g.node(.box, parent, index);
-    try g.setFlexDirection(box, .column);
+    try g.setFlexDirection(box, .row);
+    try g.setGap(box, .all, 1);
+    try g.setFlexShrink(box, 0);
     if (options.padding_y != 0) try g.setPadding(box, .vertical, @floatFromInt(options.padding_y));
     if (options.padding_x != 0) try g.setPadding(box, .horizontal, @floatFromInt(options.padding_x));
     if (options.bordered) try g.border(box, options.color, 15, options.border_style);
 
-    const row = try g.node(.box, box, 0);
-    try g.setFlexDirection(row, .row);
-    try g.setGap(row, .all, 1);
-    try g.setFlexShrink(row, 0);
-
-    const icon = try g.node(.text, row, 0);
+    const icon = try g.node(.text, box, 0);
     try g.setFgAttrText(icon, options.icon orelse iconFor(options.variant), options.color, dsl.Attr.bold);
 
-    if (options.title) |t| {
-        const title = try g.node(.text, row, 1);
-        try g.setFgAttrText(title, t, options.color, dsl.Attr.bold);
-    }
-
     var child: u32 = 1;
+    if (options.title) |t| {
+        const title = try g.node(.text, box, child);
+        child += 1;
+        try g.setFgAttrText(title, t, options.body_fg, dsl.Attr.bold);
+    }
     if (options.message) |m| {
         const msg = try g.node(.text, box, child);
         child += 1;

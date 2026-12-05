@@ -42,7 +42,7 @@ pub fn render(allocator: std.mem.Allocator, options: RenderOptions) ![]u8 {
     const icon = frame(options.frame_index);
     const label = if (options.status.len > 0) options.status else "Thinking";
 
-    const prefix = try std.fmt.allocPrint(allocator, "{s} queen · {d}s · {s} · ", .{ icon, options.seconds, label });
+    const prefix = try std.fmt.allocPrint(allocator, "{s} status · {d}s · {s} · ", .{ icon, options.seconds, label });
     defer allocator.free(prefix);
     const plen = stream.utf16Len(prefix);
     const budget = if (options.columns > plen + 1) options.columns - plen - 1 else 0;
@@ -55,11 +55,11 @@ pub fn render(allocator: std.mem.Allocator, options: RenderOptions) ![]u8 {
     } else "";
 
     if (thought.len > 0) {
-        return std.fmt.allocPrint(allocator, "\r\x1b[2K\x1b[2m{s} queen · {d}s · {s}\x1b[0m\x1b[90m · {s}\x1b[0m", .{
+        return std.fmt.allocPrint(allocator, "\r\x1b[2K\x1b[2m{s} status · {d}s · {s}\x1b[0m\x1b[90m · {s}\x1b[0m", .{
             icon, options.seconds, label, thought,
         });
     }
-    return std.fmt.allocPrint(allocator, "\r\x1b[2K\x1b[2m{s} queen · {d}s · {s}\x1b[0m", .{
+    return std.fmt.allocPrint(allocator, "\r\x1b[2K\x1b[2m{s} status · {d}s · {s}\x1b[0m", .{
         icon, options.seconds, label,
     });
 }

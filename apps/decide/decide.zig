@@ -17,6 +17,7 @@ const Args = struct {
     file: []const u8 = "",
     cmd: ?[]const u8 = null,
     model: ?[]const u8 = null,
+    debug: bool = false,
     help: bool = false,
 };
 
@@ -28,6 +29,7 @@ const USAGE =
     \\  decide -- CMD ...    read the request JSON from CMD's stdout
     \\
     \\  --model PATH         override the GGUF baked into this executable
+    \\  --debug              print diagnostics to stderr
     \\  -h, --help           this text
     \\
     \\ Input:
@@ -51,6 +53,8 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
         } else if (std.mem.eql(u8, a, "--")) {
             args.cmd = try kits.joinArgs(std.heap.page_allocator, argv[i + 1 .. n]);
             break;
+        } else if (std.mem.eql(u8, a, "--debug")) {
+            args.debug = true;
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             args.help = true;
         } else if (a.len != 0 and a[0] == '-') {
@@ -103,17 +107,21 @@ fn work() void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    kits.debug = g_args.debug;
 
     if (g_args.help) {
         kits.out(USAGE);
         return;
     }
 
-    kits.note("decide: loading baked {s} model\n", .{build_model.name});
+    var spinner = kits.Spinner{};
+    spinner.start();
     const model = kits.loadModel(arena, SYSTEM, g_args.model, MAX_TOKENS) orelse {
+        spinner.stop();
         kits.note("decide: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
         fail("model_create");
     };
+    spinner.stop();
     defer agents.model_free(model);
 
     const input = kits.readInput(arena, optPath(g_args.file), g_args.cmd) catch |e2| {

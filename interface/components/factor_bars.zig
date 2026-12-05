@@ -65,7 +65,7 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         try runs.add(arena, bar.items, color);
 
         const val = try std.fmt.allocPrint(arena, "{d}{s}", .{ @as(i64, @intFromFloat(r.value)), o.suffix });
-        try runs.add(arena, try width.padDisplay(arena, val, value_w, .right), o.muted);
+        try runs.add(arena, try width.padDisplay(arena, val, value_w, .left), o.muted);
 
         const row = try g.node(.text, col, @intCast(i));
         try g.setFlexShrink(row, 0);

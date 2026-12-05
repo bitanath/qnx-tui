@@ -39,12 +39,25 @@ fn note(comptime fmt: []const u8, args: anytype) void {
     err(std.fmt.bufPrint(&buf, fmt, args) catch return);
 }
 
+var debug = false;
+fn dbg(comptime fmt: []const u8, args: anytype) void {
+    if (debug) note(fmt, args);
+}
+
+const STREAM = false; // false: collect then print once; true: stream tokens
+
 const PrintSink = struct {
-    print: bool,
+    stream: bool,
+    gpa: std.mem.Allocator,
+    buf: std.ArrayList(u8) = .empty,
+
     pub fn emit(self: *PrintSink, event: llms.Event) !void {
         switch (event) {
             .token => |chunk| {
-                if (self.print) out(chunk);
+                if (self.stream) out(chunk) else try self.buf.appendSlice(self.gpa, chunk);
+            },
+            .done => {
+                if (!self.stream) out(self.buf.items);
             },
             else => {},
         }
@@ -79,8 +92,9 @@ fn reportStats(s: llms.Summary) void {
 const Args = struct {
     prompt: []const u8 = SMOKE_PROMPT,
     model: ?[]const u8 = null,
-    stream: bool = false,
+    debug: bool = false,
     selftest: bool = false,
+    component: ?[]const u8 = null,
 };
 
 const USAGE =
@@ -89,8 +103,9 @@ const USAGE =
     \\  qnx-tui [--prompt "TEXT"]   run TEXT instead of the default smoke prompt
     \\
     \\  --model PATH                override the GGUF baked into this executable
-    \\  --stream                    print tokens as they arrive
+    \\  --debug                     print diagnostics to stderr
     \\  --selftest                  render the UI probe (selftest builds only)
+    \\  --component NAME            render one termcn component frame (selftest)
     \\  -h, --help                  this text
     \\
 ;
@@ -109,10 +124,14 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             if (i + 1 >= n) return error.BadArgs;
             i += 1;
             args.model = std.mem.span(argv[i]);
-        } else if (std.mem.eql(u8, a, "--stream")) {
-            args.stream = true;
+        } else if (std.mem.eql(u8, a, "--debug")) {
+            args.debug = true;
         } else if (std.mem.eql(u8, a, "--selftest")) {
             args.selftest = true;
+        } else if (std.mem.eql(u8, a, "--component")) {
+            if (i + 1 >= n) return error.BadArgs;
+            i += 1;
+            args.component = std.mem.span(argv[i]);
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             out(USAGE);
             _exit(0);
@@ -130,15 +149,16 @@ fn work() void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    debug = g_args.debug;
 
-    note("qnx-tui: smoke test ({s})\n", .{NAME});
+    dbg("qnx-tui: smoke test ({s})\n", .{NAME});
 
     if (g_args.model) |path| {
         const z = arena.dupeSentinel(u8, path, 0) catch return;
         _ = setenv("QNX_AGENT_MODEL", z.ptr, 1);
-        note("qnx-tui: loading {s} ({s})\n", .{ path, build_model.name });
+        dbg("qnx-tui: loading {s} ({s})\n", .{ path, build_model.name });
     } else {
-        note("qnx-tui: loading baked {s} model\n", .{build_model.name});
+        dbg("qnx-tui: loading baked {s} model\n", .{build_model.name});
     }
 
     const system_z: [*:0]const u8 = SYSTEM;
@@ -148,7 +168,7 @@ fn work() void {
     };
     defer e.model_free(model);
 
-    var sink = PrintSink{ .print = g_args.stream };
+    var sink = PrintSink{ .stream = STREAM, .gpa = arena };
     const summary = llms.run(arena, io, model, .{
         .messages = &.{.{ .role = "user", .content = g_args.prompt }},
         .system = SYSTEM,
@@ -157,8 +177,8 @@ fn work() void {
         note("qnx-tui: generation failed ({s})\n", .{@errorName(e2)});
         _exit(1);
     };
-    if (g_args.stream) out("\n");
-    note("qnx-tui: smoke ok — generated {d} tokens\n", .{summary.generated_tokens});
+    out("\n");
+    dbg("qnx-tui: smoke ok — generated {d} tokens\n", .{summary.generated_tokens});
     if (summary.generated_tokens == 0) _exit(1);
     if (std.c.getenv("QNX_TUI_STATS") != null) reportStats(summary);
 }
@@ -270,17 +290,17 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
     var environment = std.process.Environ.Map.init(gpa);
     const owner = dsl.Context.init(gpa, io, .{
         .object_capacity = 16384,
-        .render_cells_max = 76 * 170,
+        .render_cells_max = 76 * 320,
     }) catch probeFail("Context.init");
     const session = owner.createSession(.{ .chunk_size = 512 * 1024 }) catch probeFail("createSession");
-    owner.attachSessionRenderer(session, 76, 170, .{ .env_map = &environment }) catch probeFail("attachSessionRenderer");
+    owner.attachSessionRenderer(session, 76, 320, .{ .env_map = &environment }) catch probeFail("attachSessionRenderer");
 
     var g = dsl.Ui.init(owner, session);
     const root = g.node(.root, null, 0) catch probeFail("root");
     g.style(root, 0, 4, 0, 0, 4, 0) catch probeFail("alignItems=stretch");
 
     const panel = g.node(.box, root, 0) catch probeFail("box");
-    g.setHeight(panel, dsl.Dim.cells(168)) catch probeFail("height");
+    g.setHeight(panel, dsl.Dim.cells(300)) catch probeFail("height");
     g.fill(panel, dsl.rgb(0x15, 0x15, 0x15, 0xff)) catch probeFail("fill");
     g.border(panel, probe_grey, 15, .rounded) catch probeFail("border");
 
@@ -312,6 +332,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .variant = .warning,
         .color = probe_amber,
         .muted_fg = probe_grey,
+        .body_fg = probe_ink,
         .text = "banner body",
         .title = "Note",
     }) catch probeFail("banner");
@@ -531,6 +552,28 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .badge_fg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
     }) catch probeFail("search_results");
 
+    // The termcn kitchen sink: every scoped component, rendered through the
+    // same registry that the `.html` views use.
+    const gallery = [_][]const u8{
+        "center",           "columns",       "stack",           "grid",
+        "aspect-ratio",     "scroll-view",   "divider",         "badge",
+        "tag",              "link",          "big-text",        "text-input",
+        "text-area",        "checkbox",      "checkbox-group",  "radio-group",
+        "card",             "key-value",     "table",           "diff-view",
+        "directory-tree",   "alert",         "banner",          "toast",
+        "progress-bar",     "progress-circle", "spinner",       "command-palette",
+        "modal",            "dialog",        "drawer",          "popover",
+        "tooltip",          "toaster",       "chat-message",    "chat-thread",
+        "thinking-block",   "tool-approval", "tool-call",       "file-change",
+        "model-selector",   "streaming-text", "token-usage",    "bar-chart",
+        "line-chart",       "pie-chart",     "gauge",           "heatmap",
+        "sparkline",        "grouped-bars",  "dither-area-chart", "dither-bar-chart",
+        "dither-line-chart", "dither-pie-chart", "dither-radar-chart", "dither-sparkline",
+    };
+    for (gallery, 0..) |tag, i| {
+        _ = iface.build(&g, panel, @intCast(40 + i), arena, tag, &.{}, "demo") catch {};
+    }
+
     var sink = dsl.MemorySink.init(gpa);
     const n = g.render(dsl.rgb(0x0a, 0x0a, 0x0a, 0xff), &sink) catch probeFail("render");
     const rendered = sink.slice();
@@ -558,39 +601,6 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         const mo = renderProbeMini(&ms, gpa) catch probeFail("modal render");
         out("--- modal ---\n");
         out(mo);
-        out("\n");
-    }
-    {
-        var ms = openProbeMini(gpa, 72, 30) catch probeFail("help scene");
-        iface.help_modal.build(&ms.g, ms.root, 0, arena, .{
-            .cols = 72,
-            .rows = 30,
-            .background = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-            .focus_ring = dsl.rgb(0x9d, 0x7c, 0xd8, 0xff),
-            .primary = probe_amber,
-            .accent = probe_amber,
-            .foreground = probe_ink,
-            .muted = probe_grey,
-        }) catch probeFail("help_modal");
-        const ho = renderProbeMini(&ms, gpa) catch probeFail("help render");
-        out("--- help ---\n");
-        out(ho);
-        out("\n");
-    }
-    {
-        var ms = openProbeMini(gpa, 72, 30) catch probeFail("commands scene");
-        iface.commands_modal.build(&ms.g, ms.root, 0, arena, .{
-            .cols = 72,
-            .rows = 30,
-            .background = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-            .focus_ring = dsl.rgb(0x9d, 0x7c, 0xd8, 0xff),
-            .primary = probe_amber,
-            .accent = probe_amber,
-            .muted = probe_grey,
-        }) catch probeFail("commands_modal");
-        const co = renderProbeMini(&ms, gpa) catch probeFail("commands render");
-        out("--- commands ---\n");
-        out(co);
         out("\n");
     }
     {
@@ -683,12 +693,44 @@ fn runProbe() void {
     probeRender(gpa, arena);
 }
 
+/// Render a single termcn component to a frame. The source for the README
+/// previews (see scripts/gallery.sh).
+fn renderOneComponent(name: []const u8) void {
+    const gpa = std.heap.page_allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    const arena = arena_state.allocator();
+
+    var ms = openProbeMini(gpa, 80, 26) catch probeFail("component scene");
+    const node = (iface.build(&ms.g, ms.root, 0, arena, name, &.{.{ .name = "demo", .value = "true" }}, "demo") catch |e2| {
+        out("FAIL: component build: ");
+        out(@errorName(e2));
+        out("\n");
+        _exit(1);
+    }) orelse {
+        out("unknown component: ");
+        out(name);
+        out("\n");
+        _exit(2);
+    };
+    _ = node;
+    const bytes = renderProbeMini(&ms, gpa) catch probeFail("component render");
+    out("--- component ");
+    out(name);
+    out(" ---\n");
+    out(bytes);
+    out("\n--- end ---\n");
+}
+
 export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     g_args = parseArgs(argv, argc) catch {
         out(USAGE);
         return 2;
     };
     if (comptime build_flags.selftest) {
+        if (g_args.component) |name| {
+            renderOneComponent(name);
+            return 0;
+        }
         if (g_args.selftest) {
             runProbe();
             return 0;

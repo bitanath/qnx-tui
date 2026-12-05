@@ -1,0 +1,549 @@
+//TODO Line/Code highlighter -> basically `swatcat FILE` can colour code (and markdown/reST) like a better `cat`.
+const std = @import("std");
+const dsl = @import("dsl");
+
+pub const Run = struct { bytes: []const u8, fg: dsl.Color, attrs: u32 = 0 };
+pub const Line = []const Run;
+
+//MARK: - A small One-Dark-ish palette.
+const C_KW = dsl.rgb(0xc7, 0x92, 0xea, 0xff);
+const C_STR = dsl.rgb(0xa6, 0xe3, 0xa1, 0xff);
+const C_COM = dsl.rgb(0x6b, 0x72, 0x80, 0xff);
+const C_NUM = dsl.rgb(0xf9, 0xc4, 0x4f, 0xff);
+const C_TYP = dsl.rgb(0x82, 0xaa, 0xff, 0xff);
+const C_FUN = dsl.rgb(0xfa, 0xb2, 0x83, 0xff);
+const C_TXT = dsl.rgb(0xee, 0xee, 0xee, 0xff);
+const C_OP = dsl.rgb(0x89, 0xdd, 0xff, 0xff);
+const C_LIT = dsl.rgb(0xff, 0x9e, 0x64, 0xff);
+const C_HEAD = dsl.rgb(0xff, 0xd7, 0xa8, 0xff);
+
+pub const Lang = enum {
+    plain,  c,   cpp, zig,  py,   rs,   go,    js,    ts,  sh,
+    json,   toml, yaml, make, ini, html, css,   sql,   java, kotlin,
+    ruby,   lua,  md,   rst,
+
+    pub fn name(self: Lang) []const u8 {
+        return switch (self) {
+            .plain => "text",
+            .c => "c",
+            .cpp => "c++",
+            .zig => "zig",
+            .py => "python",
+            .rs => "rust",
+            .go => "go",
+            .js => "javascript",
+            .ts => "typescript",
+            .sh => "shell",
+            .json => "json",
+            .toml => "toml",
+            .yaml => "yaml",
+            .make => "make",
+            .ini => "ini",
+            .html => "html",
+            .css => "css",
+            .sql => "sql",
+            .java => "java",
+            .kotlin => "kotlin",
+            .ruby => "ruby",
+            .lua => "lua",
+            .md => "markdown",
+            .rst => "restructuredtext",
+        };
+    }
+};
+
+fn eqlExt(ext: []const u8, want: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(ext, want);
+}
+
+pub fn detect(path: []const u8) Lang {
+    const dot = std.mem.lastIndexOfScalar(u8, path, '.') orelse return .plain;
+    const ext = path[dot + 1 ..];
+    if (eqlExt(ext, "c")) return .c;
+    if (eqlExt(ext, "h")) return .c;
+    if (eqlExt(ext, "cpp") or eqlExt(ext, "cc") or eqlExt(ext, "cxx") or eqlExt(ext, "hpp")) return .cpp;
+    if (eqlExt(ext, "zig")) return .zig;
+    if (eqlExt(ext, "py") or eqlExt(ext, "pyi")) return .py;
+    if (eqlExt(ext, "rs")) return .rs;
+    if (eqlExt(ext, "go")) return .go;
+    if (eqlExt(ext, "js") or eqlExt(ext, "mjs") or eqlExt(ext, "jsx")) return .js;
+    if (eqlExt(ext, "ts") or eqlExt(ext, "tsx")) return .ts;
+    if (eqlExt(ext, "sh") or eqlExt(ext, "bash") or eqlExt(ext, "zsh")) return .sh;
+    if (eqlExt(ext, "json") or eqlExt(ext, "jsonc")) return .json;
+    if (eqlExt(ext, "toml")) return .toml;
+    if (eqlExt(ext, "yaml") or eqlExt(ext, "yml")) return .yaml;
+    if (eqlExt(ext, "mk") or eqlExt(ext, "make")) return .make;
+    if (eqlExt(ext, "ini") or eqlExt(ext, "cfg") or eqlExt(ext, "conf")) return .ini;
+    if (eqlExt(ext, "html") or eqlExt(ext, "htm") or eqlExt(ext, "xml")) return .html;
+    if (eqlExt(ext, "css")) return .css;
+    if (eqlExt(ext, "sql")) return .sql;
+    if (eqlExt(ext, "java")) return .java;
+    if (eqlExt(ext, "kt") or eqlExt(ext, "kts")) return .kotlin;
+    if (eqlExt(ext, "rb")) return .ruby;
+    if (eqlExt(ext, "lua")) return .lua;
+    if (eqlExt(ext, "md") or eqlExt(ext, "markdown")) return .md;
+    if (eqlExt(ext, "rst") or eqlExt(ext, "rest")) return .rst;
+    return .plain;
+}
+
+pub fn isMarkup(l: Lang) bool {
+    return l == .md or l == .rst;
+}
+
+pub fn fromName(name: []const u8) Lang {
+    const n = std.mem.trim(u8, name, " \t");
+    if (eqlExt(n, "py") or eqlExt(n, "python") or eqlExt(n, "pyi")) return .py;
+    if (eqlExt(n, "js") or eqlExt(n, "javascript") or eqlExt(n, "jsx")) return .js;
+    if (eqlExt(n, "ts") or eqlExt(n, "typescript") or eqlExt(n, "tsx")) return .ts;
+    if (eqlExt(n, "rs") or eqlExt(n, "rust")) return .rs;
+    if (eqlExt(n, "go") or eqlExt(n, "golang")) return .go;
+    if (eqlExt(n, "c")) return .c;
+    if (eqlExt(n, "cpp") or eqlExt(n, "c++")) return .cpp;
+    if (eqlExt(n, "zig")) return .zig;
+    if (eqlExt(n, "sh") or eqlExt(n, "bash") or eqlExt(n, "shell") or eqlExt(n, "zsh")) return .sh;
+    if (eqlExt(n, "json")) return .json;
+    if (eqlExt(n, "toml")) return .toml;
+    if (eqlExt(n, "yaml") or eqlExt(n, "yml")) return .yaml;
+    if (eqlExt(n, "make") or eqlExt(n, "makefile")) return .make;
+    if (eqlExt(n, "ini")) return .ini;
+    if (eqlExt(n, "html") or eqlExt(n, "xml")) return .html;
+    if (eqlExt(n, "css")) return .css;
+    if (eqlExt(n, "sql")) return .sql;
+    if (eqlExt(n, "java")) return .java;
+    if (eqlExt(n, "kotlin") or eqlExt(n, "kt")) return .kotlin;
+    if (eqlExt(n, "ruby") or eqlExt(n, "rb")) return .ruby;
+    if (eqlExt(n, "lua")) return .lua;
+    if (eqlExt(n, "md") or eqlExt(n, "markdown")) return .md;
+    if (eqlExt(n, "rst") or eqlExt(n, "rest")) return .rst;
+    return .plain;
+}
+
+pub fn isTable(ext_path: []const u8) ?u8 {
+    const dot = std.mem.lastIndexOfScalar(u8, ext_path, '.') orelse return null;
+    const ext = ext_path[dot + 1 ..];
+    if (eqlExt(ext, "csv")) return ',';
+    if (eqlExt(ext, "tsv") or eqlExt(ext, "tab")) return '\t';
+    return null;
+}
+
+const Cfg = struct {
+    line_comments: []const []const u8 = &.{},
+    block_open: ?[]const u8 = null,
+    block_close: ?[]const u8 = null,
+    keywords: []const []const u8 = &.{},
+    types: []const []const u8 = &.{},
+    literals: []const []const u8 = &.{},
+    triple: bool = false,
+};
+
+fn cfgFor(lang: Lang) Cfg {
+    return switch (lang) {
+        .c, .cpp, .java, .kotlin => .{
+            .line_comments = &.{"//"},
+            .block_open = "/*",
+            .block_close = "*/",
+            .keywords = &.{ "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "class", "struct", "enum", "union", "typedef", "static", "const", "extern", "inline", "void", "public", "private", "protected", "package", "import", "using", "namespace", "template", "typename", "new", "delete", "this", "super", "extends", "implements", "interface", "abstract", "final", "try", "catch", "throw", "throws", "synchronized", "volatile", "virtual", "override", "fn", "val", "var", "fun", "when", "object", "data" },
+            .types = &.{ "int", "char", "long", "short", "float", "double", "bool", "wchar_t", "size_t", "ssize_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t", "int32_t", "int64_t", "unsigned", "signed", "String", "Object", "Integer", "Boolean", "Double", "Float", "Long", "Byte", "Short", "Character", "List", "Map", "Set", "HashMap", "ArrayList", "Any", "Unit" },
+            .literals = &.{ "true", "false", "null", "nullptr", "NULL" },
+        },
+        .zig => .{
+            .line_comments = &.{"//"},
+            .keywords = &.{ "const", "var", "pub", "fn", "return", "if", "else", "while", "for", "switch", "break", "continue", "defer", "errdefer", "try", "catch", "unreachable", "and", "or", "not", "struct", "enum", "union", "error", "test", "comptime", "inline", "extern", "export", "opaque", "async", "await", "resume", "suspend", "usingnamespace", "asm", "volatile", "align", "linksection", "noinline", "packed", "threadlocal", "orelse", "as", "anytype", "anyframe" },
+            .types = &.{ "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f16", "f32", "f64", "f80", "f128", "bool", "void", "noreturn", "type", "anyerror", "c_int", "c_uint", "c_long", "c_ulong", "c_char", "c_void" },
+            .literals = &.{ "true", "false", "null", "undefined" },
+        },
+        .py => .{
+            .line_comments = &.{"#"},
+            .keywords = &.{ "def", "class", "return", "if", "elif", "else", "for", "while", "break", "continue", "pass", "import", "from", "as", "try", "except", "finally", "raise", "with", "lambda", "yield", "global", "nonlocal", "assert", "del", "in", "is", "not", "and", "or", "async", "await", "match", "case" },
+            .types = &.{ "int", "float", "str", "bool", "bytes", "list", "dict", "set", "tuple", "frozenset", "object", "type", "None", "Optional", "List", "Dict", "Set", "Tuple", "Any", "Union", "Callable" },
+            .literals = &.{ "True", "False", "None" },
+            .triple = true,
+        },
+        .rs => .{
+            .line_comments = &.{"//"},
+            .block_open = "/*",
+            .block_close = "*/",
+            .keywords = &.{ "fn", "let", "mut", "const", "static", "pub", "use", "mod", "struct", "enum", "trait", "impl", "for", "while", "loop", "if", "else", "match", "return", "break", "continue", "as", "in", "where", "ref", "move", "dyn", "async", "await", "unsafe", "extern", "crate", "super", "self", "Self", "type", "trait" },
+            .types = &.{ "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc", "HashMap", "HashSet", "BTreeMap" },
+            .literals = &.{ "true", "false", "None", "Some", "Ok", "Err" },
+        },
+        .go => .{
+            .line_comments = &.{"//"},
+            .block_open = "/*",
+            .block_close = "*/",
+            .keywords = &.{ "func", "var", "const", "type", "struct", "interface", "map", "chan", "package", "import", "return", "if", "else", "for", "range", "switch", "case", "default", "break", "continue", "go", "defer", "select", "fallthrough", "goto" },
+            .types = &.{ "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "complex64", "complex128", "byte", "rune", "string", "bool", "error", "any", "uintptr" },
+            .literals = &.{ "true", "false", "nil", "iota" },
+        },
+        .js, .ts => .{
+            .line_comments = &.{"//"},
+            .block_open = "/*",
+            .block_close = "*/",
+            .keywords = &.{ "function", "const", "let", "var", "return", "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "class", "extends", "new", "this", "super", "import", "export", "from", "as", "try", "catch", "finally", "throw", "async", "await", "yield", "typeof", "instanceof", "in", "of", "delete", "void", "interface", "type", "enum", "implements", "public", "private", "protected", "readonly", "declare", "namespace", "abstract" },
+            .types = &.{ "number", "string", "boolean", "object", "any", "unknown", "never", "void", "null", "undefined", "bigint", "symbol", "Promise", "Array", "Map", "Set", "Record" },
+            .literals = &.{ "true", "false", "null", "undefined", "NaN", "Infinity" },
+        },
+        .sh => .{
+            .line_comments = &.{"#"},
+            .keywords = &.{ "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "return", "local", "export", "readonly", "declare", "echo", "printf", "read", "source", "exit", "set", "unset", "trap", "eval", "exec", "shift", "test" },
+            .literals = &.{ "true", "false" },
+        },
+        .json => .{
+            .literals = &.{ "true", "false", "null" },
+        },
+        .toml, .ini => .{
+            .line_comments = &.{"#", ";"},
+            .literals = &.{ "true", "false" },
+        },
+        .yaml => .{
+            .line_comments = &.{"#"},
+            .literals = &.{ "true", "false", "null", "yes", "no", "on", "off" },
+        },
+        .make => .{
+            .line_comments = &.{"#"},
+            .keywords = &.{ "ifeq", "ifneq", "ifdef", "ifndef", "else", "endif", "include", "define", "endef", "export", "unexport", "override", "vpath" },
+        },
+        .css => .{
+            .block_open = "/*",
+            .block_close = "*/",
+            .keywords = &.{ "important", "media", "supports", "keyframes", "import", "charset", "namespace", "font-face", "root", "hover", "focus", "active", "visited", "before", "after" },
+        },
+        .html => .{
+            .block_open = "<!--",
+            .block_close = "-->",
+            .keywords = &.{ "doctype", "html", "head", "body", "div", "span", "a", "p", "script", "style", "link", "meta", "title", "section", "header", "footer", "nav", "main", "ul", "ol", "li", "table", "tr", "td", "th", "form", "input", "button", "img", "br", "hr" },
+        },
+        .sql => .{
+            .line_comments = &.{"--"},
+            .block_open = "/*",
+            .block_close = "*/",
+            .keywords = &.{ "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "ADD", "INDEX", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "ON", "GROUP", "BY", "ORDER", "HAVING", "LIMIT", "OFFSET", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "BETWEEN", "LIKE", "DISTINCT", "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END", "select", "from", "where", "insert", "update", "delete", "create", "table", "join", "group", "order", "by", "and", "or", "not", "null", "as" },
+            .literals = &.{ "TRUE", "FALSE", "NULL", "true", "false", "null" },
+        },
+        .ruby => .{
+            .line_comments = &.{"#"},
+            .keywords = &.{ "def", "class", "module", "end", "if", "elsif", "else", "unless", "while", "until", "for", "do", "begin", "rescue", "ensure", "return", "yield", "require", "include", "extend", "attr_accessor", "attr_reader", "attr_writer", "then", "case", "when", "and", "or", "not", "nil", "self", "new", "lambda", "proc" },
+            .literals = &.{ "true", "false", "nil" },
+        },
+        .lua => .{
+            .line_comments = &.{"--"},
+            .block_open = "--[[",
+            .block_close = "]]",
+            .keywords = &.{ "function", "local", "return", "if", "then", "else", "elseif", "end", "for", "while", "repeat", "until", "do", "break", "in", "and", "or", "not", "nil", "true", "false", "goto" },
+            .literals = &.{ "true", "false", "nil" },
+        },
+        .md, .rst => .{},
+        .plain => .{},
+    };
+}
+
+fn has(list: []const []const u8, w: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, w)) return true;
+    return false;
+}
+
+fn add(arena: std.mem.Allocator, runs: *std.ArrayList(Run), b: []const u8, fg: dsl.Color, attrs: u32) !void {
+    if (b.len == 0) return;
+    try runs.append(arena, .{ .bytes = b, .fg = fg, .attrs = attrs });
+}
+
+const State = struct { block_close: ?[]const u8 = null, triple: ?[]const u8 = null };
+
+fn tokenize(arena: std.mem.Allocator, c: Cfg, ln: []const u8, st: *State, runs: *std.ArrayList(Run)) !void {
+    var i: usize = 0;
+    if (st.block_close) |close| {
+        if (std.mem.indexOf(u8, ln, close)) |p| {
+            try add(arena, runs, ln[0 .. p + close.len], C_COM, 0);
+            i = p + close.len;
+            st.block_close = null;
+        } else {
+            try add(arena, runs, ln, C_COM, 0);
+            return;
+        }
+    }
+    if (st.triple) |q| {
+        if (std.mem.indexOf(u8, ln[i..], q)) |p| {
+            try add(arena, runs, ln[i .. i + p + q.len], C_STR, 0);
+            i = i + p + q.len;
+            st.triple = null;
+        } else {
+            try add(arena, runs, ln[i..], C_STR, 0);
+            return;
+        }
+    }
+    while (i < ln.len) {
+        var matched = false;
+        for (c.line_comments) |lc| {
+            if (std.mem.startsWith(u8, ln[i..], lc)) {
+                try add(arena, runs, ln[i..], C_COM, 0);
+                i = ln.len;
+                matched = true;
+                break;
+            }
+        }
+        if (matched) break;
+
+        if (c.block_open) |bo| {
+            if (std.mem.startsWith(u8, ln[i..], bo)) {
+                if (std.mem.indexOf(u8, ln[i + bo.len ..], c.block_close.?)) |p| {
+                    const end = i + bo.len + p + c.block_close.?.len;
+                    try add(arena, runs, ln[i..end], C_COM, 0);
+                    i = end;
+                    continue;
+                } else {
+                    try add(arena, runs, ln[i..], C_COM, 0);
+                    st.block_close = c.block_close;
+                    i = ln.len;
+                    break;
+                }
+            }
+        }
+
+        const ch = ln[i];
+        if (ch == '"' or ch == '\'') {
+            if (c.triple and i + 2 < ln.len and ln[i + 1] == ch and ln[i + 2] == ch) {
+                const q = ln[i .. i + 3];
+                if (std.mem.indexOf(u8, ln[i + 3 ..], q)) |p| {
+                    const end = i + 3 + p + 3;
+                    try add(arena, runs, ln[i..end], C_STR, 0);
+                    i = end;
+                    continue;
+                } else {
+                    try add(arena, runs, ln[i..], C_STR, 0);
+                    st.triple = q;
+                    i = ln.len;
+                    break;
+                }
+            }
+            var j = i + 1;
+            var closed = false;
+            while (j < ln.len) : (j += 1) {
+                if (ln[j] == '\\') {
+                    j += 1;
+                    continue;
+                }
+                if (ln[j] == ch) {
+                    closed = true;
+                    break;
+                }
+            }
+            const end = if (closed) j + 1 else ln.len;
+            try add(arena, runs, ln[i..end], C_STR, 0);
+            i = end;
+            continue;
+        }
+
+        if (std.ascii.isDigit(ch)) {
+            var j = i;
+            while (j < ln.len and (std.ascii.isAlphanumeric(ln[j]) or ln[j] == '.' or ln[j] == '_')) j += 1;
+            try add(arena, runs, ln[i..j], C_NUM, 0);
+            i = j;
+            continue;
+        }
+
+        if (std.ascii.isAlphabetic(ch) or ch == '_') {
+            var j = i;
+            while (j < ln.len and (std.ascii.isAlphanumeric(ln[j]) or ln[j] == '_')) j += 1;
+            const w = ln[i..j];
+            var fg = C_TXT;
+            var attrs: u32 = 0;
+            if (has(c.literals, w)) {
+                fg = C_LIT;
+            } else if (has(c.keywords, w)) {
+                fg = C_KW;
+                attrs = dsl.Attr.bold;
+            } else if (has(c.types, w)) {
+                fg = C_TYP;
+            } else {
+                var k = j;
+                while (k < ln.len and ln[k] == ' ') k += 1;
+                if (k < ln.len and ln[k] == '(') fg = C_FUN;
+            }
+            try add(arena, runs, w, fg, attrs);
+            i = j;
+            continue;
+        }
+
+        try add(arena, runs, ln[i .. i + 1], C_OP, 0);
+        i += 1;
+    }
+}
+
+// --- inline (shared by markdown source + rendered markdown) ----------------
+pub fn inlineMd(arena: std.mem.Allocator, s: []const u8, base: dsl.Color, runs: *std.ArrayList(Run)) !void {
+    var i: usize = 0;
+    var start: usize = 0;
+    while (i < s.len) {
+        const ch = s[i];
+        if (ch == '`') {
+            if (std.mem.indexOfScalar(u8, s[i + 1 ..], '`')) |p| {
+                try add(arena, runs, s[start..i], base, 0);
+                try add(arena, runs, s[i .. i + 1 + p + 1], C_STR, 0);
+                i += p + 2;
+                start = i;
+                continue;
+            }
+        } else if (ch == '*' and i + 1 < s.len and s[i + 1] == '*') {
+            if (std.mem.indexOf(u8, s[i + 2 ..], "**")) |p| {
+                try add(arena, runs, s[start..i], base, 0);
+                try add(arena, runs, s[i .. i + 2 + p + 2], C_TXT, dsl.Attr.bold);
+                i += p + 4;
+                start = i;
+                continue;
+            }
+        } else if (ch == '[') {
+            if (std.mem.indexOfScalar(u8, s[i + 1 ..], ']')) |e| {
+                const close = i + 1 + e;
+                if (close + 1 < s.len and s[close + 1] == '(') {
+                    if (std.mem.indexOfScalar(u8, s[close + 2 ..], ')')) |r| {
+                        const end = close + 2 + r + 1;
+                        try add(arena, runs, s[start..i], base, 0);
+                        try add(arena, runs, s[i..end], C_OP, dsl.Attr.underline);
+                        i = end;
+                        start = i;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    try add(arena, runs, s[start..], base, 0);
+}
+
+fn isRule(t: []const u8) bool {
+    if (t.len < 3) return false;
+    const c = t[0];
+    if (c != '-' and c != '=' and c != '*' and c != '_' and c != '~') return false;
+    for (t) |x| if (x != c) return false;
+    return true;
+}
+
+fn listMarker(t: []const u8) ?usize {
+    if (t.len >= 2 and (t[0] == '-' or t[0] == '*' or t[0] == '+') and t[1] == ' ') return 2;
+    var i: usize = 0;
+    while (i < t.len and std.ascii.isDigit(t[i])) i += 1;
+    if (i > 0 and i + 1 < t.len and (t[i] == '.' or t[i] == ')') and t[i + 1] == ' ') return i + 2;
+    return null;
+}
+
+fn mdLine(arena: std.mem.Allocator, ln: []const u8, runs: *std.ArrayList(Run)) !void {
+    const t = std.mem.trimStart(u8, ln, " ");
+    if (t.len != 0 and t[0] == '#') {
+        try add(arena, runs, ln, C_HEAD, dsl.Attr.bold);
+        return;
+    }
+    if (isRule(t)) {
+        try add(arena, runs, ln, C_COM, 0);
+        return;
+    }
+    if (t.len != 0 and t[0] == '>') {
+        try add(arena, runs, ln, C_COM, 0);
+        return;
+    }
+    if (listMarker(t)) |m| {
+        const indent = ln.len - t.len;
+        try add(arena, runs, ln[0 .. indent + m], C_FUN, 0);
+        try inlineMd(arena, ln[indent + m ..], C_TXT, runs);
+        return;
+    }
+    try inlineMd(arena, ln, C_TXT, runs);
+}
+
+fn rstLine(arena: std.mem.Allocator, ln: []const u8, runs: *std.ArrayList(Run)) !void {
+    const t = std.mem.trimStart(u8, ln, " ");
+    // directive or comment:  .. name::  /  .. comment
+    if (std.mem.startsWith(u8, t, "..")) {
+        if (std.mem.indexOf(u8, t, "::")) |p| {
+            try add(arena, runs, ln[0 .. (ln.len - t.len) + p + 2], C_KW, dsl.Attr.bold);
+            try inlineMd(arena, ln[(ln.len - t.len) + p + 2 ..], C_TXT, runs);
+            return;
+        }
+        try add(arena, runs, ln, C_COM, 0);
+        return;
+    }
+    // inline literals ``x`` and roles :name:
+    try inlineRst(arena, ln, runs);
+}
+
+fn inlineRst(arena: std.mem.Allocator, s: []const u8, runs: *std.ArrayList(Run)) !void {
+    var i: usize = 0;
+    var start: usize = 0;
+    while (i < s.len) {
+        if (s[i] == '`' and i + 1 < s.len and s[i + 1] == '`') {
+            if (std.mem.indexOf(u8, s[i + 2 ..], "``")) |p| {
+                try add(arena, runs, s[start..i], C_TXT, 0);
+                try add(arena, runs, s[i .. i + 2 + p + 2], C_STR, 0);
+                i += p + 4;
+                start = i;
+                continue;
+            }
+        } else if (s[i] == ':') {
+            if (std.mem.indexOfScalar(u8, s[i + 1 ..], ':')) |p| {
+                const end = i + 1 + p + 1;
+                const inner = s[i + 1 .. i + 1 + p];
+                var allword = inner.len != 0;
+                for (inner) |x| if (!(std.ascii.isAlphanumeric(x) or x == '_' or x == '-' or x == '+')) {
+                    allword = false;
+                    break;
+                };
+                if (allword) {
+                    try add(arena, runs, s[start..i], C_TXT, 0);
+                    try add(arena, runs, s[i..end], C_FUN, 0);
+                    i = end;
+                    start = i;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    try add(arena, runs, s[start..], C_TXT, 0);
+}
+
+fn markup(arena: std.mem.Allocator, src: []const u8, kind: Lang) ![]Line {
+    var lines: std.ArrayList(Line) = .empty;
+    var it = std.mem.splitScalar(u8, src, '\n');
+    var prev_underline = false;
+    while (it.next()) |ln| {
+        var runs: std.ArrayList(Run) = .empty;
+        if (kind == .md) {
+            try mdLine(arena, ln, &runs);
+        } else {
+            try rstLine(arena, ln, &runs);
+        }
+        // reST: a title is the line above a run of punctuation underlines.
+        if (kind == .rst and prev_underline and lines.items.len != 0) {
+            lines.items[lines.items.len - 1] = try joinLine(arena, ln, C_HEAD, dsl.Attr.bold);
+        }
+        prev_underline = isRule(std.mem.trim(u8, ln, " "));
+        try lines.append(arena, try runs.toOwnedSlice(arena));
+    }
+    return lines.toOwnedSlice(arena);
+}
+
+fn joinLine(arena: std.mem.Allocator, text: []const u8, fg: dsl.Color, attrs: u32) !Line {
+    const one = try arena.alloc(Run, 1);
+    one[0] = .{ .bytes = text, .fg = fg, .attrs = attrs };
+    return one;
+}
+
+pub fn highlight(arena: std.mem.Allocator, lang: Lang, src: []const u8) ![]Line {
+    if (isMarkup(lang)) return markup(arena, src, lang);
+
+    const c = cfgFor(lang);
+    const trivial = lang == .plain or lang == .md or lang == .rst;
+    var lines: std.ArrayList(Line) = .empty;
+    var st = State{};
+    var it = std.mem.splitScalar(u8, src, '\n');
+    while (it.next()) |ln| {
+        var runs: std.ArrayList(Run) = .empty;
+        if (trivial) {
+            try add(arena, &runs, ln, C_TXT, 0);
+        } else {
+            try tokenize(arena, c, ln, &st, &runs);
+        }
+        try lines.append(arena, try runs.toOwnedSlice(arena));
+    }
+    return lines.toOwnedSlice(arena);
+}

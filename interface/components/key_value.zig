@@ -27,10 +27,16 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, options: Options) !dsl.No
         child += 1;
         try g.setFgText(k, pair.key, options.key_fg);
 
+        if (options.gap > 0) {
+            const spacer = try g.node(.box, row, child);
+            child += 1;
+            try g.setWidth(spacer, dsl.Dim.cells(@floatFromInt(options.gap)));
+            try g.setFlexShrink(spacer, 0);
+        }
+
         const value = try g.node(.text, row, child);
         child += 1;
         try g.setFgText(value, pair.value, options.value_fg);
-        _ = options.gap;
     }
     return row;
 }

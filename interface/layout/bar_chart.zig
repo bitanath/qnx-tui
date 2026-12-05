@@ -74,7 +74,7 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
 
                 if (o.show_values) {
                     const v = try numStr(arena, d.value);
-                    try g.setFgText(try g.node(.text, row, 2), try width.padDisplay(arena, v, max_val, .right), o.muted);
+                    try g.setFgText(try g.node(.text, row, 2), try width.padDisplay(arena, v, max_val, .left), o.muted);
                 }
             }
         },

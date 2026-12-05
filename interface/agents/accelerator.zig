@@ -572,10 +572,23 @@ fn fromEnv() ?[]const u8 {
     return mapRegion(fd, 0, size);
 }
 
+extern "c" fn posix_madvise(addr: [*]u8, length: usize, advice: c_int) c_int;
+const POSIX_MADV_WILLNEED: c_int = 3; // QNX <sys/mman.h>; libc exports posix_madvise (there is no plain madvise)
+
+/// Ask the kernel to fault the mapped blob in up front, so generation does not
+/// stall on page-ins later. Best-effort; disable with QNX_TUI_PREFAULT=0.
+fn prefault(mapped: []const u8) void {
+    if (std.c.getenv("QNX_TUI_PREFAULT")) |v| {
+        if (v[0] == '0') return;
+    }
+    _ = posix_madvise(@constCast(mapped.ptr), mapped.len, POSIX_MADV_WILLNEED);
+}
+
 fn mapRegion(fd: std.posix.fd_t, offset: u64, length: u64) ?[]const u8 {
     if (offset % std.heap.page_size_min != 0) return null;
     const len: usize = @intCast(length);
     const mapped = std.posix.mmap(null, len, .{ .READ = true }, .{ .TYPE = .PRIVATE }, fd, offset) catch return null;
+    prefault(mapped);
     return mapped;
 }
 

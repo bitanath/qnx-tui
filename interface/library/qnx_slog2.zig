@@ -108,7 +108,7 @@ pub fn parseAll(arena: std.mem.Allocator, match: ?[]const u8, max: usize) ![]Rec
     return parseWithFlags(arena, 0, match, max);
 }
 
-// Live-stream the slog2 buffers, stopping after `max` records.
+//TODO Live-stream the slog2 buffers, stopping after `max` records.
 pub fn live(arena: std.mem.Allocator, match: ?[]const u8, max: usize) ![]Record {
     return parseWithFlags(arena, PARSE_FLAGS_DYNAMIC, match, max);
 }
@@ -132,7 +132,7 @@ fn parseWithFlags(arena: std.mem.Allocator, flags: u32, match: ?[]const u8, max:
     return collector.records.items;
 }
 
-/// Best-effort: ask the parser to poll less aggressively during live streams.
+//TODO Best-effort: ask the parser to poll less aggressively during live streams.
 pub fn setPollInterval(ms: c_uint) void {
     _ = slog2_parse_settings(SETTINGS_NOTIFY_POLL_INTERVAL, ms);
 }

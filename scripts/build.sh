@@ -2,11 +2,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
 usage() { printf 'usage: %s [--app oxtail|swatcat|decide] [--model LFM|Qwen] [--clean]\n' "$0" >&2; exit 2; }
 
 APP_NAMES=(oxtail swatcat decide)
-app_model() { case "$1" in oxtail) printf 'Qwen' ;; swatcat) printf 'LFM' ;; decide) printf 'GLiDE' ;; *) printf 'LFM' ;; esac; }
+SWATCAT_MODEL="Qwen"   # NOTE: Change this to LFM for fast but inaccurate.. and Qwen for slow and large but accurate 
+app_model() { case "$1" in oxtail) printf 'Qwen' ;; swatcat) printf "$SWATCAT_MODEL" ;; decide) printf 'GLiDE' ;; *) printf 'LFM' ;; esac; }
 
 model_fields() {
   case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
@@ -38,10 +40,10 @@ qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
   ./scripts/build.sh [--app oxtail|swatcat|decide] [--model LFM|Qwen] [--clean]
 
 Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (oxtail,
-swatcat). Each gets its OWN GGUF **baked into the executable**:
+swatcat, decide). Each gets its OWN GGUF **baked into the executable**:
 
   qnx-tui  framework smoke test          --model (default LFM)
-  swatcat  viewer + --doc + --tui        LFM
+  swatcat  viewer + --doc + --tui        Qwen
   oxtail   tailer + --csv                Qwen
   decide   decision (JSON in/out)        GLiDE
 
@@ -62,6 +64,9 @@ Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final li
 
 `--clean` removes the generated artifacts (interface/build except model.zig, libraries/zig-lib,
 the uucode tables) and exits.
+
+This only produces the binaries; it does not touch the guest. ./tests/run.sh boots the
+target and deploys as needed, then runs.
 USAGE
       exit 0 ;;
     *) usage ;;
@@ -148,6 +153,13 @@ for n in "${APPS[@]}"; do
   [ -d "$ROOT/apps/$n/views" ] || continue
   "$B/transpile-ui" --out-dir "$B/$n" --module dsl "$ROOT"/apps/"$n"/views/*.html
 done
+# termcn component examples and the kitchen sink (developer reference + the
+# gallery source). Transpiling them validates the markup against the registry.
+if compgen -G "$ROOT/apps/examples/*.html" >/dev/null; then
+  mkdir -p "$B/examples"
+  "$B/transpile-ui" --out-dir "$B/examples" --module dsl \
+    --components-module interface "$ROOT"/apps/examples/*.html
+fi
 rm -f "$B/transpile-ui" "$B/transpile-ui.o"
 ls -1 "$B"/*/*.zig 2>/dev/null | sed 's|.*/interface/build/|   |' || true
 
@@ -201,7 +213,7 @@ KITS=( --dep agents --dep llms --dep terminal \
   -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
 SPARK=( --dep dither_utils -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
 DITHER=( -Mdither_utils="$ROOT/interface/utils/dither_utils.zig" )
-IFACE=( --dep dsl --dep components --dep width --dep sparkline_utils --dep dither_utils --dep theme \
+IFACE=( --dep dsl --dep spec --dep components --dep width --dep sparkline_utils --dep dither_utils --dep theme \
   -Minterface="$ROOT/interface/layout/all.zig" )
 CLI=( --dep streaming_status -Mcli_status="$ROOT/interface/components/cli_status.zig" )
 OT=( "${OT_CORE[@]}" "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" \
@@ -236,15 +248,18 @@ for n in "${APPS[@]}"; do
   case "$n" in
     swatcat)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
-        --dep scene --dep terminal --dep session --dep components --dep kits )
+        --dep scene --dep terminal --dep session --dep components --dep kits \
+        --dep width --dep table_format )
       MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
       EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
-        "${COMPONENTS[@]}" "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
+        "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" \
+        "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
     oxtail)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep table_format --dep kits )
       MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
-      EXTRA=( "${WIDTH[@]}" "${TABLE[@]}" "${KITS[@]}" ) ;;
+      EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
+        "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" "${KITS[@]}" ) ;;
     decide)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep kits )
       MORE=( -Mterminal="$ROOT/interface/app/terminal.zig" )
@@ -253,10 +268,11 @@ for n in "${APPS[@]}"; do
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep kits )
       MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
-      EXTRA=( "${KITS[@]}" ) ;;
+      EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
+        "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" "${KITS[@]}" ) ;;
   esac
   VARG=()
-  if [ -f "$B/$n/views.zig" ]; then VARG=( --dep dsl -Mviews="$B/$n/views.zig" ); fi
+  if [ -f "$B/$n/views.zig" ]; then VARG=( --dep dsl --dep interface -Mviews="$B/$n/views.zig" ); fi
   zig_obj "$ROOT/apps/$n/$n.zig" "$B/obj/${n}_$ARCH.o" \
     "${ROOT_DEPS[@]}" \
     -Mroot="$ROOT/apps/$n/$n.zig" \
@@ -282,6 +298,7 @@ zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_selftest_$ARCH.o" \
 
 ls -l "$B/obj"/*.o | awk '{printf "   %8.1f KB  %s\n", $5/1024, $9}'
 
+ensure_host
 step 6/8 "qcc link (Yoga + shims + qcc) inside qnx-qsc"
 CB="$(hostpath "$B")"
 CROOT="$(hostpath "$ROOT")"
@@ -365,4 +382,6 @@ rm -rf "$B/obj" "$ZLIB" "$U/src/z_tables.zig"
 echo "   removed interface/build/obj, libraries/zig-lib, uucode tables"
 ls -l "$B/bin" | awk 'NR>1 {printf "   %8.1f KB  %s\n", $5/1024, $9}'
 echo
-echo "build: OK — ./scripts/run.sh {oxtail|swatcat|qnx-tui} …   (tests: ./tests/test.sh)"
+echo "build: OK — binaries in interface/build/bin"
+echo "   ./tests/run.sh              boots the target, deploys, opens a shell"
+echo "   ./tests/run.sh --selftest   boots the target, deploys, runs the tests"
