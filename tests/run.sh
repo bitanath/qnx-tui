@@ -112,13 +112,8 @@ check "progress bar fill"           "$out" "█"
 check "progress label"              "$out" "download"
 check "thinking expanded arrow"     "$out" "▼"
 check "thinking content"            "$out" "deep thoughts here"
-check "matrix value"                "$out" "+.50"
-check "matrix column header"        "$out" "today"
-check "factor_bars value"           "$out" "80%"
 check "toast message"               "$out" "saved to disk"
 check "toast countdown"             "$out" "1.5s"
-check "autocomplete item"           "$out" "/status"
-check "autocomplete description"    "$out" "export Bee data"
 check "table row"                   "$out" "prefill"
 check "table value"                 "$out" "104"
 check "table separator"             "$out" "├"
@@ -140,9 +135,6 @@ check "dither_area_chart label"     "$out" "jan"
 check "chart_panel title"           "$out" "cpu"
 check "markdown heading"            "$out" "Title"
 check "markdown paragraph"          "$out" "hello"
-check "detail_view heading"         "$out" "Heading"
-check "detail_view transcript"      "$out" "hello there"
-check "search_results title"        "$out" "Coffee"
 
 # --- rendered frame: termcn registry (the kitchen sink) ---
 check "directory_tree file"          "$out" "main.zig"
@@ -154,17 +146,14 @@ check "progress_circle percent"      "$out" "65%"
 check "dither_bar row"               "$out" "run"
 
 # --- single-component frame (--component) ---
-out=$(guest_quiet "$PROBE --component badge" 2>/dev/null) || true
-check "component badge label"        "$out" "demo"
-out=$(guest_quiet "$PROBE --component directory-tree" 2>/dev/null) || true
-check "component tree entry"         "$out" "main.zig"
+cout=$(guest_quiet "$PROBE --component badge" 2>/dev/null) || true
+check "component badge label"        "$cout" "demo"
+cout=$(guest_quiet "$PROBE --component directory-tree" 2>/dev/null) || true
+check "component tree entry"         "$cout" "main.zig"
 
 # --- rendered modals ---
 check "modal title"                 "$out" "(esc)"
 check "theme_modal entry"           "$out" "gruvbox"
-check "answer_modal markdown"       "$out" "bold"
-check "answer_modal table"          "$out" "alpha"
-check "login_card warning"          "$out" "not logged in"
 
 # --- cli_status ---
 check "cli_status clear"            "$out" "${CR}${ESC}[2K"

@@ -15,8 +15,6 @@ pub const dither_radar_chart = @import("dither_radar_chart.zig");
 pub const dither_sparkline = @import("dither_sparkline.zig");
 pub const chart_panel = @import("chart_panel.zig");
 pub const theme_modal = @import("theme_modal.zig");
-pub const login_card = @import("login_card.zig");
-pub const answer_modal = @import("answer_modal.zig");
 
 //MARK: - Container for all components in HTML: tag -> builder. Re-exported so generated views call `ui.registry.build(...)`.
 pub const registry = @import("registry.zig");

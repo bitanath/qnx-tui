@@ -290,17 +290,17 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
     var environment = std.process.Environ.Map.init(gpa);
     const owner = dsl.Context.init(gpa, io, .{
         .object_capacity = 16384,
-        .render_cells_max = 76 * 320,
+        .render_cells_max = 76 * 1024,
     }) catch probeFail("Context.init");
     const session = owner.createSession(.{ .chunk_size = 512 * 1024 }) catch probeFail("createSession");
-    owner.attachSessionRenderer(session, 76, 320, .{ .env_map = &environment }) catch probeFail("attachSessionRenderer");
+    owner.attachSessionRenderer(session, 76, 1024, .{ .env_map = &environment }) catch probeFail("attachSessionRenderer");
 
     var g = dsl.Ui.init(owner, session);
     const root = g.node(.root, null, 0) catch probeFail("root");
     g.style(root, 0, 4, 0, 0, 4, 0) catch probeFail("alignItems=stretch");
 
     const panel = g.node(.box, root, 0) catch probeFail("box");
-    g.setHeight(panel, dsl.Dim.cells(300)) catch probeFail("height");
+    g.setHeight(panel, dsl.Dim.auto) catch probeFail("height");
     g.fill(panel, dsl.rgb(0x15, 0x15, 0x15, 0xff)) catch probeFail("fill");
     g.border(panel, probe_grey, 15, .rounded) catch probeFail("border");
 
@@ -356,23 +356,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .muted_fg = probe_grey,
         .primary_fg = probe_amber,
     }) catch probeFail("thinking_block");
-    _ = components.matrix.build(&g, panel, 10, arena, .{
-        .row_labels = &.{ "mood", "energy" },
-        .col_labels = &.{ "today", "week" },
-        .data = &.{ &.{ 0.5, -0.2 }, &.{ 0.1, 0.35 } },
-        .total_width = 40,
-        .primary = probe_amber,
-        .success = probe_green,
-        .error_fg = probe_red,
-        .muted = probe_grey,
-    }) catch probeFail("matrix");
-    _ = (components.factor_bars.build(&g, panel, 11, arena, .{
-        .rows = &.{ .{ .label = "joy", .value = 80, .highlight = true }, .{ .label = "calm", .value = 40 } },
-        .width = 30,
-        .primary = probe_amber,
-        .muted = probe_grey,
-    }) catch probeFail("factor_bars")) orelse probeFail("factor_bars null");
-    _ = components.toast.build(&g, panel, 12, arena, .{
+    _ = components.toast.build(&g, panel, 10, arena, .{
         .message = "saved to disk",
         .variant = .success,
         .color = probe_green,
@@ -382,7 +366,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .remaining_ms = 1500,
         .duration_ms = 3000,
     }) catch probeFail("toast");
-    _ = components.table.build(&g, panel, 14, arena, .{
+    _ = components.table.build(&g, panel, 11, arena, .{
         .columns = &[_]components.table.Column{ .{ .header = "stage" }, .{ .header = "tok/s" } },
         .rows = &[_][]const []const u8{ &.{ "prefill", "104" }, &.{ "decode", "36" } },
         .total_width = 40,
@@ -391,7 +375,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .body_fg = probe_ink,
         .muted_fg = probe_grey,
     }) catch probeFail("table");
-    _ = components.wrap_table.build(&g, panel, 15, arena, .{
+    _ = components.wrap_table.build(&g, panel, 12, arena, .{
         .columns = &[_]components.wrap_table.Column{ .{ .header = "name" }, .{ .header = "status" } },
         .rows = &[_][]const []const u8{ &.{ "alpha item", "completed" }, &.{ "beta item", "failed" } },
         .total_width = 44,
@@ -403,7 +387,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .warning = probe_amber,
         .error_fg = probe_red,
     }) catch probeFail("wrap_table");
-    _ = components.tool_approval.build(&g, panel, 16, arena, .{
+    _ = components.tool_approval.build(&g, panel, 13, arena, .{
         .name = "read_file",
         .description = "Read a file from disk",
         .args = &.{.{ .key = "path", .value = "\"src/main.zig\"" }},
@@ -417,11 +401,11 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .error_fg = probe_red,
         .warning = probe_amber,
     }) catch probeFail("tool_approval");
-    _ = iface.status_bar.build(&g, panel, 17, arena, .{
+    _ = iface.status_bar.build(&g, panel, 14, arena, .{
         .secondary = dsl.rgb(0x15, 0x15, 0x15, 0xff),
         .secondary_fg = probe_ink,
     }) catch probeFail("status_bar");
-    _ = iface.gauge.build(&g, panel, 18, arena, .{
+    _ = iface.gauge.build(&g, panel, 15, arena, .{
         .value = 50,
         .title = "load",
         .color = probe_amber,
@@ -429,13 +413,13 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .foreground = probe_ink,
         .size = .md,
     }) catch probeFail("gauge");
-    _ = iface.heatmap.build(&g, panel, 19, arena, .{
+    _ = iface.heatmap.build(&g, panel, 16, arena, .{
         .data = &.{ &.{ 1, 2, 3, 4 }, &.{ 4, 3, 2, 1 } },
         .row_labels = &.{ "a", "b" },
         .primary = probe_amber,
         .muted = probe_grey,
     }) catch probeFail("heatmap");
-    _ = iface.sparkline.build(&g, panel, 20, arena, .{
+    _ = iface.sparkline.build(&g, panel, 17, arena, .{
         .data = &.{ 1, 3, 2, 5, 4, 6 },
         .width = 12,
         .height = 3,
@@ -443,7 +427,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .muted = probe_grey,
         .label = "cpu",
     }) catch probeFail("sparkline");
-    _ = iface.grouped_bars.build(&g, panel, 21, arena, .{
+    _ = iface.grouped_bars.build(&g, panel, 18, arena, .{
         .rows = &.{
             .{ .label = "w1", .cells = &.{ .{ .value = 3 }, .{ .value = -2 } } },
             .{ .label = "w2", .cells = &.{ .{ .value = 5 }, .{ .value = 1 } } },
@@ -453,14 +437,14 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .primary = probe_amber,
         .muted = probe_grey,
     }) catch probeFail("grouped_bars");
-    _ = iface.bar_chart.build(&g, panel, 22, arena, .{
+    _ = iface.bar_chart.build(&g, panel, 19, arena, .{
         .data = &.{ .{ .label = "prefill", .value = 104 }, .{ .label = "decode", .value = 36 } },
         .title = "tok/s",
         .primary = probe_amber,
         .foreground = probe_ink,
         .muted = probe_grey,
     }) catch probeFail("bar_chart");
-    _ = iface.line_chart.build(&g, panel, 23, arena, .{
+    _ = iface.line_chart.build(&g, panel, 20, arena, .{
         .data = &.{ .{ .value = 1 }, .{ .value = 4 }, .{ .value = 2 }, .{ .value = 6 }, .{ .value = 3 }, .{ .value = 7 } },
         .width = 30,
         .height = 6,
@@ -475,7 +459,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         dsl.rgb(0xdc, 0x26, 0x26, 0xff), dsl.rgb(0x08, 0x91, 0xb2, 0xff),
         dsl.rgb(0xbe, 0x18, 0x5d, 0xff), dsl.rgb(0x65, 0xa3, 0x0d, 0xff),
     };
-    _ = iface.pie_chart.build(&g, panel, 24, arena, .{
+    _ = iface.pie_chart.build(&g, panel, 21, arena, .{
         .data = &.{ .{ .label = "a", .value = 3 }, .{ .label = "b", .value = 5 }, .{ .label = "c", .value = 2 } },
         .radius = 4,
         .primary = probe_amber,
@@ -483,7 +467,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .muted = probe_grey,
         .default_colors = &pie_colors,
     }) catch probeFail("pie_chart");
-    _ = iface.dither_area_chart.build(&g, panel, 25, arena, .{
+    _ = iface.dither_area_chart.build(&g, panel, 22, arena, .{
         .data = &.{ .{ .value = 1, .label = "jan" }, .{ .value = 5, .label = "feb" }, .{ .value = 3, .label = "mar" }, .{ .value = 7, .label = "apr" } },
         .width = 40,
         .height = 6,
@@ -492,7 +476,7 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .border = probe_grey,
     }) catch probeFail("dither_area_chart");
     {
-        const pn = iface.chart_panel.build(&g, panel, 26, .{
+        const pn = iface.chart_panel.build(&g, panel, 23, .{
             .title = "cpu",
             .height = 8,
             .border = probe_grey,
@@ -506,41 +490,13 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
             .size = .sm,
         }) catch probeFail("chart_panel child");
     }
-    _ = components.markdown.build(&g, panel, 27, arena, .{
+    _ = components.markdown.build(&g, panel, 24, arena, .{
         .content = "# Title\n\nhello **bold** world",
     }) catch probeFail("markdown");
-    _ = components.detail_view.build(&g, panel, 28, arena, .{
-        .detail = .{
-            .meta = &.{.{ .key = "id", .value = "42" }},
-            .body = "# Heading\n\nsome body text",
-            .transcript = &.{.{ .speaker = "Speaker A", .text = "hello there" }},
-        },
-        .heading_colors = &.{ probe_amber, probe_amber, probe_green, probe_amber, probe_red, probe_grey },
-        .speaker_colors = &.{ probe_green, probe_amber, probe_amber },
-        .key_fg = probe_grey,
-        .value_fg = probe_ink,
-        .border = probe_grey,
-        .foreground = probe_ink,
-        .muted = probe_grey,
-    }) catch probeFail("detail_view");
-    _ = components.search_results.build(&g, panel, 29, arena, .{
-        .results = &.{.{ .type = "fact", .score = 0.75, .when = "today", .title = "Coffee **budget** notes", .snippet = "" }},
-        .show_relevance = true,
-        .info = probe_amber,
-        .secondary = probe_grey,
-        .success = probe_green,
-        .border = probe_grey,
-        .focus_ring = probe_amber,
-        .primary = probe_amber,
-        .foreground = probe_ink,
-        .muted = probe_grey,
-        .warning = probe_amber,
-        .warning_fg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-        .badge_fg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-    }) catch probeFail("search_results");
-
     // The termcn kitchen sink: every scoped component, rendered through the
-    // same registry that the `.html` views use.
+    // same registry that the `.html` views use. Overlays are excluded here and
+    // rendered in their own scenes below: they paint over the whole viewport,
+    // which would hide the components underneath.
     const gallery = [_][]const u8{
         "center",           "columns",       "stack",           "grid",
         "aspect-ratio",     "scroll-view",   "divider",         "badge",
@@ -548,17 +504,16 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         "text-area",        "checkbox",      "checkbox-group",  "radio-group",
         "card",             "key-value",     "table",           "diff-view",
         "directory-tree",   "alert",         "banner",          "toast",
-        "progress-bar",     "progress-circle", "spinner",       "command-palette",
-        "modal",            "dialog",        "drawer",          "popover",
-        "tooltip",          "toaster",       "chat-message",    "chat-thread",
-        "thinking-block",   "tool-approval", "tool-call",       "file-change",
-        "model-selector",   "streaming-text", "token-usage",    "bar-chart",
-        "line-chart",       "pie-chart",     "gauge",           "heatmap",
-        "sparkline",        "grouped-bars",  "dither-area-chart", "dither-bar-chart",
-        "dither-line-chart", "dither-pie-chart", "dither-radar-chart", "dither-sparkline",
+        "progress-bar",     "progress-circle", "spinner",       "toaster",
+        "chat-message",     "chat-thread",   "thinking-block",  "tool-approval",
+        "tool-call",        "file-change",   "model-selector",  "streaming-text",
+        "token-usage",      "bar-chart",     "line-chart",      "pie-chart",
+        "gauge",            "heatmap",       "sparkline",       "grouped-bars",
+        "dither-area-chart", "dither-bar-chart", "dither-line-chart", "dither-pie-chart",
+        "dither-radar-chart", "dither-sparkline",
     };
     for (gallery, 0..) |tag, i| {
-        _ = iface.build(&g, panel, @intCast(40 + i), arena, tag, &.{}, "demo") catch {};
+        _ = iface.build(&g, panel, @intCast(25 + i), arena, tag, &.{}, "demo") catch {};
     }
 
     var sink = dsl.MemorySink.init(gpa);
@@ -572,6 +527,18 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
     out("\n--- end ---\n");
 
     if (n == 0) probeFail("no bytes rendered");
+
+    const overlays = [_][]const u8{ "command-palette", "dialog", "drawer", "popover", "tooltip" };
+    for (overlays) |tag| {
+        var ms = openProbeMini(gpa, 80, 24) catch probeFail("overlay scene");
+        _ = iface.build(&ms.g, ms.root, 0, arena, tag, &.{}, null) catch {};
+        const oo = renderProbeMini(&ms, gpa) catch probeFail("overlay render");
+        out("--- overlay ");
+        out(tag);
+        out(" ---\n");
+        out(oo);
+        out("\n");
+    }
 
     {
         var ms = openProbeMini(gpa, 48, 14) catch probeFail("modal scene");
@@ -607,36 +574,6 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         out("\n");
     }
     {
-        var ms = openProbeMini(gpa, 76, 26) catch probeFail("answer scene");
-        iface.answer_modal.build(&ms.g, ms.root, 0, arena, .{
-            .view = .{
-                .title = "answer",
-                .markdown = "the **bold** answer",
-                .table = .{ .columns = &.{ "key", "value" }, .rows = &.{&.{ "alpha", "1" }} },
-            },
-            .cols = 76,
-            .rows = 26,
-            .background = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-            .focus_ring = dsl.rgb(0x9d, 0x7c, 0xd8, 0xff),
-            .primary = probe_amber,
-            .foreground = probe_ink,
-            .muted = probe_grey,
-            .border = probe_grey,
-            .success = probe_green,
-            .warning = probe_amber,
-            .error_fg = probe_red,
-            .info = probe_amber,
-            .secondary = probe_grey,
-            .accent = probe_amber,
-            .badge_fg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-        }) catch probeFail("answer_modal");
-        const ao = renderProbeMini(&ms, gpa) catch probeFail("answer render");
-        out("--- answer ---\n");
-        out(ao);
-        out("\n");
-    }
-
-    {
         var scratch: [4096]u8 = undefined;
         var fba = std.heap.FixedBufferAllocator.init(&scratch);
         const a = fba.allocator();
@@ -663,8 +600,7 @@ fn runProbe() void {
     probeRender(gpa, arena);
 }
 
-/// Render a single termcn component to a frame. The source for the README
-/// previews (see scripts/gallery.sh).
+// Render a single termcn component to a frame
 fn renderOneComponent(name: []const u8) void {
     const gpa = std.heap.page_allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);

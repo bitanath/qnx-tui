@@ -17,11 +17,11 @@ const Section = struct {
 };
 
 const SECTIONS = [_]Section{
-    .{ .name = "Today", .body = "08:10  standup\n09:30  review the QNX port\n14:00  bench LFM3 vs Qwen" },
-    .{ .name = "Activity", .body = "3 conversations, 12 facts, 2 todos\nlast: 4 minutes ago" },
-    .{ .name = "Search", .body = "type to search Bee conversations\n↑↓ to walk the hits" },
-    .{ .name = "Facts", .body = "42 facts\nmost recent: \"runs on QNX aarch64le\"" },
-    .{ .name = "Insights", .body = "weekly: decode is the bottleneck\nprefill is ~3x faster than decode" },
+    .{ .name = "Overview", .body = "framework interaction harness\n↑↓, 1-6, t, r, q, or click" },
+    .{ .name = "Details", .body = "keys and clicks mutate this pane\nsee the footer for shortcuts" },
+    .{ .name = "Search", .body = "type to search\n↑↓ to walk the hits" },
+    .{ .name = "Items", .body = "12 items\nmost recent: \"renders on QNX aarch64le\"" },
+    .{ .name = "Metrics", .body = "weekly: decode is the bottleneck\nprefill is ~3x faster than decode" },
     .{ .name = "Settings", .body = "model: chosen at build time\nthink: off   context: 4096" },
 };
 
@@ -112,9 +112,9 @@ fn handleMouse(st: *State, m: terminal.Mouse) void {
     const x: f32 = @floatFromInt(m.x -| 1);
     const y: f32 = @floatFromInt(m.y -| 1);
 
-    if (hit(st, st.v.sec_today, x, y, 0) or hit(st, st.v.sec_activity, x, y, 1) or
-        hit(st, st.v.sec_search, x, y, 2) or hit(st, st.v.sec_facts, x, y, 3) or
-        hit(st, st.v.sec_insights, x, y, 4) or hit(st, st.v.sec_settings, x, y, 5))
+    if (hit(st, st.v.sec_overview, x, y, 0) or hit(st, st.v.sec_details, x, y, 1) or
+        hit(st, st.v.sec_search, x, y, 2) or hit(st, st.v.sec_items, x, y, 3) or
+        hit(st, st.v.sec_metrics, x, y, 4) or hit(st, st.v.sec_settings, x, y, 5))
     {
         return;
     }
@@ -174,11 +174,11 @@ fn sync(st: *State, event: []const u8) void {
     _ = event;
     for (SECTIONS, 0..) |sec, i| {
         const node = switch (i) {
-            0 => st.v.sec_today,
-            1 => st.v.sec_activity,
+            0 => st.v.sec_overview,
+            1 => st.v.sec_details,
             2 => st.v.sec_search,
-            3 => st.v.sec_facts,
-            4 => st.v.sec_insights,
+            3 => st.v.sec_items,
+            4 => st.v.sec_metrics,
             else => st.v.sec_settings,
         } orelse continue;
         const selected = i == st.section;
