@@ -382,19 +382,6 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         .remaining_ms = 1500,
         .duration_ms = 3000,
     }) catch probeFail("toast");
-    _ = components.autocomplete.build(&g, panel, 13, arena, .{
-        .options = &.{
-            .{ .name = "status", .label = "status", .description = "auth + connection status" },
-            .{ .name = "today", .label = "today", .description = "today's brief" },
-            .{ .name = "sync", .label = "sync", .description = "export Bee data" },
-        },
-        .selected = 1,
-        .border_color = probe_grey,
-        .fg = probe_ink,
-        .muted_fg = probe_grey,
-        .background = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff),
-        .primary = probe_amber,
-    }) catch probeFail("autocomplete");
     _ = components.table.build(&g, panel, 14, arena, .{
         .columns = &[_]components.table.Column{ .{ .header = "stage" }, .{ .header = "tok/s" } },
         .rows = &[_][]const []const u8{ &.{ "prefill", "104" }, &.{ "decode", "36" } },
@@ -646,23 +633,6 @@ fn probeRender(gpa: std.mem.Allocator, arena: std.mem.Allocator) void {
         const ao = renderProbeMini(&ms, gpa) catch probeFail("answer render");
         out("--- answer ---\n");
         out(ao);
-        out("\n");
-    }
-    {
-        var ms = openProbeMini(gpa, 60, 16) catch probeFail("login scene");
-        _ = iface.login_card.build(&ms.g, ms.root, 0, arena, .{
-            .phase = .waiting,
-            .url = "https://bee.computer/pair/abcd",
-            .border = probe_grey,
-            .warning = probe_amber,
-            .foreground = probe_ink,
-            .primary = probe_amber,
-            .muted = probe_grey,
-            .error_fg = probe_red,
-        }) catch probeFail("login_card");
-        const lo = renderProbeMini(&ms, gpa) catch probeFail("login render");
-        out("--- login ---\n");
-        out(lo);
         out("\n");
     }
 
