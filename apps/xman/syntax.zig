@@ -1,6 +1,7 @@
-//TODO Line/Code highlighter -> basically `swatcat FILE` can colour code (and markdown/reST) like a better `cat`.
+//TODO Line/Code highlighter -> basically `xman FILE` can colour code (and markdown/reST) like a better `cat`.
 const std = @import("std");
 const dsl = @import("dsl");
+const tf = @import("table_format");
 
 pub const Run = struct { bytes: []const u8, fg: dsl.Color, attrs: u32 = 0 };
 pub const Line = []const Run;
@@ -16,38 +17,60 @@ const C_TXT = dsl.rgb(0xee, 0xee, 0xee, 0xff);
 const C_OP = dsl.rgb(0x89, 0xdd, 0xff, 0xff);
 const C_LIT = dsl.rgb(0xff, 0x9e, 0x64, 0xff);
 const C_HEAD = dsl.rgb(0xff, 0xd7, 0xa8, 0xff);
+const C_BAR = dsl.rgb(0x4a, 0x4a, 0x4a, 0xff);
 
 pub const Lang = enum {
-    plain,  c,   cpp, zig,  py,   rs,   go,    js,    ts,  sh,
-    json,   toml, yaml, make, ini, html, css,   sql,   java, kotlin,
-    ruby,   lua,  md,   rst,
+    c,
+    cpp,
+    css,
+    go,
+    html,
+    ini,
+    java,
+    js,
+    json,
+    kotlin,
+    lua,
+    make,
+    md,
+    plain,
+    py,
+    rs,
+    rst,
+    ruby,
+    sh,
+    sql,
+    toml,
+    ts,
+    yaml,
+    zig,
 
     pub fn name(self: Lang) []const u8 {
         return switch (self) {
-            .plain => "text",
             .c => "c",
             .cpp => "c++",
-            .zig => "zig",
+            .css => "css",
+            .go => "go",
+            .html => "html",
+            .ini => "ini",
+            .java => "java",
+            .js => "javascript",
+            .json => "json",
+            .kotlin => "kotlin",
+            .lua => "lua",
+            .make => "make",
+            .md => "markdown",
+            .plain => "text",
             .py => "python",
             .rs => "rust",
-            .go => "go",
-            .js => "javascript",
-            .ts => "typescript",
-            .sh => "shell",
-            .json => "json",
-            .toml => "toml",
-            .yaml => "yaml",
-            .make => "make",
-            .ini => "ini",
-            .html => "html",
-            .css => "css",
-            .sql => "sql",
-            .java => "java",
-            .kotlin => "kotlin",
-            .ruby => "ruby",
-            .lua => "lua",
-            .md => "markdown",
             .rst => "restructuredtext",
+            .ruby => "ruby",
+            .sh => "shell",
+            .sql => "sql",
+            .toml => "toml",
+            .ts => "typescript",
+            .yaml => "yaml",
+            .zig => "zig",
         };
     }
 };
@@ -192,7 +215,7 @@ fn cfgFor(lang: Lang) Cfg {
             .literals = &.{ "true", "false", "null" },
         },
         .toml, .ini => .{
-            .line_comments = &.{"#", ";"},
+            .line_comments = &.{ "#", ";" },
             .literals = &.{ "true", "false" },
         },
         .yaml => .{
@@ -546,4 +569,93 @@ pub fn highlight(arena: std.mem.Allocator, lang: Lang, src: []const u8) ![]Line 
         try lines.append(arena, try runs.toOwnedSlice(arena));
     }
     return lines.toOwnedSlice(arena);
+}
+
+// MARK: - Markdown document rendering (fenced code, tables, headings, lists, prose)
+pub fn renderMarkdown(arena: std.mem.Allocator, src: []const u8) ![]Line {
+    var out: std.ArrayList(Line) = .empty;
+
+    var lines: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, src, '\n');
+    while (it.next()) |ln| try lines.append(arena, ln);
+
+    var i: usize = 0;
+    while (i < lines.items.len) : (i += 1) {
+        const ln = lines.items[i];
+        const t = std.mem.trimStart(u8, ln, " ");
+
+        if (std.mem.startsWith(u8, t, "```")) {
+            const info = std.mem.trim(u8, t[3..], " \t");
+            var code: std.ArrayList(u8) = .empty;
+            var j = i + 1;
+            while (j < lines.items.len and !std.mem.startsWith(u8, std.mem.trimStart(u8, lines.items[j], " "), "```")) : (j += 1) {
+                try code.appendSlice(arena, lines.items[j]);
+                try code.append(arena, '\n');
+            }
+            const code_lines = try highlight(arena, fromName(info), code.items);
+            for (code_lines) |cl| {
+                var runs: std.ArrayList(Run) = .empty;
+                try add(arena, &runs, "│ ", C_BAR, 0);
+                try runs.appendSlice(arena, cl);
+                try out.append(arena, try runs.toOwnedSlice(arena));
+            }
+            i = j; // the loop's i += 1 skips the closing fence
+            continue;
+        }
+
+        if (std.mem.startsWith(u8, t, "|")) {
+            var block: std.ArrayList(u8) = .empty;
+            var j = i;
+            while (j < lines.items.len and std.mem.startsWith(u8, std.mem.trimStart(u8, lines.items[j], " "), "|")) : (j += 1) {
+                try block.appendSlice(arena, std.mem.trim(u8, lines.items[j], " \t\r"));
+                try block.append(arena, '\n');
+            }
+            if (try tf.parseMarkdownTable(arena, block.items)) |tbl| {
+                const rendered = try tf.renderAligned(arena, tbl.headers, tbl.aligns, tbl.rows);
+                var k: usize = 0;
+                var rit = std.mem.splitScalar(u8, rendered, '\n');
+                while (rit.next()) |rl| : (k += 1) {
+                    const fg = if (k == 0) C_HEAD else if (k == 1) C_COM else C_TXT;
+                    var runs: std.ArrayList(Run) = .empty;
+                    try add(arena, &runs, rl, fg, if (k == 0) dsl.Attr.bold else 0);
+                    try out.append(arena, try runs.toOwnedSlice(arena));
+                }
+                i = j - 1;
+                continue;
+            }
+        }
+
+        if (t.len != 0 and t[0] == '#') {
+            var runs: std.ArrayList(Run) = .empty;
+            try add(arena, &runs, ln, C_HEAD, dsl.Attr.bold);
+            try out.append(arena, try runs.toOwnedSlice(arena));
+            continue;
+        }
+        if (isRule(t)) {
+            var runs: std.ArrayList(Run) = .empty;
+            try add(arena, &runs, ln, C_COM, 0);
+            try out.append(arena, try runs.toOwnedSlice(arena));
+            continue;
+        }
+        if (t.len != 0 and t[0] == '>') {
+            var runs: std.ArrayList(Run) = .empty;
+            try add(arena, &runs, ln, C_COM, 0);
+            try out.append(arena, try runs.toOwnedSlice(arena));
+            continue;
+        }
+        if (listMarker(t)) |m| {
+            const indent = ln.len - t.len;
+            var runs: std.ArrayList(Run) = .empty;
+            try add(arena, &runs, ln[0 .. indent + m], C_FUN, 0);
+            try inlineMd(arena, ln[indent + m ..], C_TXT, &runs);
+            try out.append(arena, try runs.toOwnedSlice(arena));
+            continue;
+        }
+
+        var runs: std.ArrayList(Run) = .empty;
+        try inlineMd(arena, ln, C_TXT, &runs);
+        try out.append(arena, try runs.toOwnedSlice(arena));
+    }
+
+    return out.toOwnedSlice(arena);
 }

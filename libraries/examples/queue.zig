@@ -1,4 +1,4 @@
-// queue.zig — a longer Zig sample for swatcat. Not meant to compile; it exists
+// queue.zig — a longer Zig sample for xman. Not meant to compile; it exists
 // so the viewer has plenty of lines, types, keywords, comments and strings.
 const std = @import("std");
 

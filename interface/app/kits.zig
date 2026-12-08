@@ -4,7 +4,6 @@ const llms = @import("llms");
 const terminal = @import("terminal");
 
 //MARK: - QNX-native read primitives, shared by every app.
-pub const resource = @import("qnx_resource");
 pub const tail = @import("qnx_tail");
 pub const slog2 = @import("qnx_slog2");
 

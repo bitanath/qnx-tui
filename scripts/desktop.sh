@@ -1,0 +1,220 @@
+#!/bin/bash
+#
+# desktop.sh / run-hvf-gl.sh — ONE command to bring up the full QNX Everywhere
+# desktop on macOS: QEMU + HVF (native CPU) + virtio-gpu-gl (real GL compositor),
+# served (mouse + keyboard) over VNC.
+#
+#   bash scripts/desktop.sh          (repo)     or
+#   bash ~/.qnx/qnx-env/desktop-build/run-hvf-gl.sh
+#   open vnc://localhost:5900        (password: qnx)
+#
+# Self-contained: it pulls the bundled GL QEMU + guest images from GHCR on first
+# run (multi-GB), then boots. Safe to re-run (idempotent).
+#
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+QNX_ROOT="${QNX_ROOT:-$HOME/.qnx/qnx-env}"
+WORK="$QNX_ROOT/guest/output"
+QEMU_DIR="$QNX_ROOT/qemu"
+QEMU="$QEMU_DIR/bin/qemu-system-aarch64"
+QEMU_LIB="$QEMU_DIR/bin/lib"
+KEY="$QNX_ROOT/key/qemu-key"
+
+REGISTRY="${QEMU_REGISTRY:-ghcr.io/bitanath/qemu-system-aarch64}"
+TAG="${QEMU_TAG:-8.2.2-isv0}"
+
+SERIAL=/tmp/qnx-serial.log
+PIDFILE=/tmp/qnx-qemu.pid
+VNCPASS="${VNCPASS:-qnx}"
+
+SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -i $KEY -p 2222 root@127.0.0.1"
+SCP="scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i $KEY -P 2222"
+
+guest() { $SSH "$@"; }
+say()   { printf '\033[1;31m==>\033[0m %s\n' "$*"; }
+die()   { echo "error: $*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# 1. ensure the bundled GL QEMU + guest images are present (pull from GHCR)
+ensure_artifact() {
+  if [ -x "$QEMU" ] && [ -d "$QEMU_LIB" ] \
+     && [ -f "$WORK/disk-qemu" ] && [ -f "$WORK/ifs-jv-net.bin" ] && [ -f "$WORK/qemu-virt.bios" ]; then
+    return 0
+  fi
+  command -v python3 >/dev/null 2>&1 || die "python3 is required to download the bundle"
+  say "Pulling $REGISTRY:$TAG  (multi-GB, first run only)"
+  local stage="$QNX_ROOT/cache/qemu-bundle"
+  mkdir -p "$stage"
+  [ -f "$SCRIPT_DIR/pull-qemu-bundle.py" ] || die "missing $SCRIPT_DIR/pull-qemu-bundle.py"
+  python3 "$SCRIPT_DIR/pull-qemu-bundle.py" "$REGISTRY:$TAG" "$stage" || {
+    die "resumable bundle pull failed; partial verified ranges are retained at $stage — rerun to resume"
+  }
+  ( cd "$stage" && shasum -a 256 -c manifest.sha256 ) || die "checksum failed"
+  mkdir -p "$QEMU_DIR/bin"
+  install -m 0755 "$stage/qemu-system-aarch64" "$QEMU"
+  rm -rf "$QEMU_LIB"; mkdir -p "$QEMU_LIB"; cp -f "$stage"/lib/*.dylib "$QEMU_LIB"/
+  mkdir -p "$WORK"
+  install -m 0644 "$stage/ifs-jv-net.bin" "$WORK/ifs-jv-net.bin"
+  install -m 0644 "$stage/qemu-virt.bios" "$WORK/qemu-virt.bios"
+  if [ ! -f "$WORK/disk-qemu" ]; then
+    command -v zstd >/dev/null 2>&1 || die "zstd is required to expand the guest disk (brew install zstd)"
+    say "Expanding disk-qemu (~16 GiB)"
+    # the disk ships as disk-qemu.zst.partNN chunks (GHCR drops one huge blob)
+    cat "$stage"/disk-qemu.zst.part* > "$stage/disk-qemu.zst"
+    zstd -d -f "$stage/disk-qemu.zst" -o "$WORK/disk-qemu"
+  fi
+  rm -rf "$stage"
+}
+
+# ---------------------------------------------------------------------------
+say "Ensuring GL QEMU + guest images"
+ensure_artifact
+
+say "Stopping any previous instance"
+pkill -f qemu-system-aarch64 2>/dev/null || true
+sleep 1
+
+# ---------------------------------------------------------------------------
+say "Booting QEMU  (-M virt + HVF + virtio-gpu-gl)"
+cd "$WORK" || die "missing $WORK"
+DYLD_LIBRARY_PATH="$QEMU_LIB" "$QEMU" \
+  -M virt,gic-version=3 -accel hvf -cpu host -smp 8 -m 10240 \
+  -bios qemu-virt.bios \
+  -device loader,file=ifs-jv-net.bin,addr=0x40200000,force-raw=true \
+  -drive file=disk-qemu,if=none,id=drv0,format=raw -device virtio-blk-device,drive=drv0 \
+  -device virtio-gpu-gl-device \
+  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::5900-:5900 \
+  -device virtio-net-device,netdev=net0 \
+  -display egl-headless,gl=es \
+  -serial file:"$SERIAL" -daemonize -pidfile "$PIDFILE"
+
+# ---------------------------------------------------------------------------
+say "Waiting for guest (ssh)"
+for i in $(seq 1 60); do
+  if guest "echo UP" >/dev/null 2>&1; then say "    guest up after $((i*2))s"; break; fi
+  sleep 2
+done
+guest "echo UP" >/dev/null 2>&1 || die "guest did not come up; see $SERIAL"
+
+# ---------------------------------------------------------------------------
+say "Starting guest graphics stack (drm-virtio + Screen/gles2blt + io-hid)"
+guest '
+export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
+export LD_PRELOAD=/proc/boot/libm.so.3
+slay -f demolauncher 2>/dev/null; slay -f fullscreen-winmgr 2>/dev/null
+slay -f screen 2>/dev/null; slay -f drm-virtio 2>/dev/null; slay -f io-hid 2>/dev/null
+sleep 2
+on -d /data/qnxgui/bin/drm-virtio -o virtio.device=0x200@0xa003c00:78 </dev/null >/data/qnxgui/drm.log 2>&1
+sleep 2
+on -d /data/qnxgui/sbin/io-hid -d usb </dev/null >/data/qnxgui/io-hid.log 2>&1
+sleep 2
+on -d /data/qnxgui/bin/screen -c /data/qnxgui/graphics-virtio-virgl.conf </dev/null >/data/qnxgui/screen.log 2>&1
+sleep 5
+pidin arg 2>/dev/null | grep "bin/screen" | grep -v grep >/dev/null && echo "    screen: UP" || echo "    screen: FAILED"
+'
+
+# ---------------------------------------------------------------------------
+say "Ensuring guest apps are installed (gears/maze/teapot/vk)"
+SDPBIN="$QNX_ROOT/sdp-desktop/target/qnx/aarch64le/usr/bin"
+APPS="gles3-gears gles2-gears gles2-maze gles2-teapot vk-gears vk-maze vk-teapot"
+for b in $APPS; do
+  [ -f "$SDPBIN/$b" ] && $SCP "$SDPBIN/$b" root@127.0.0.1:/data/qnxgui/"$b" >/dev/null 2>&1
+done
+
+# patched fullscreen-winmgr: Ctrl+Q / Ctrl+Shift+Del closes the focused window
+WMGR="$QNX_ROOT/desktop-build/winmgr-patch/fullscreen-winmgr.patched"
+if [ -f "$WMGR" ]; then
+  guest 'mkdir -p /data/qnxgui/bin' >/dev/null 2>&1
+  $SCP "$WMGR" root@127.0.0.1:/data/qnxgui/bin/fullscreen-winmgr >/dev/null 2>&1
+fi
+
+# ---------------------------------------------------------------------------
+say "Ensuring terminal (st) support: libs + fonts + fontconfig + terminfo"
+APPSROOT="$QNX_ROOT/desktop-build/apps-root/aarch64le/usr/lib"
+APPSRC="$QNX_ROOT/desktop-build/apps-src"
+FONTSRC="$QNX_ROOT/sdp-desktop/target/qnx/usr/share/fonts"
+
+guest_put() { # LOCALSRC REMOTEDST — copy only if absent on the guest
+  [ -f "$1" ] || return 0
+  guest "test -s '$2'" 2>/dev/null && return 0
+  $SCP "$1" "root@127.0.0.1:$2" >/dev/null 2>&1 || true
+}
+
+guest 'mkdir -p /data/qnxgui/fonts /data/qnxgui/terminfo /etc/fonts'
+for lib in libcairo.so.2 libpixman-1.so.0 libfreetype.so.6 libfontconfig.so.1 libiconv.so.2; do
+  guest_put "$APPSROOT/$lib" "/data/qnxgui/$lib"
+done
+guest_put "$FONTSRC/DejaVuSansMono.ttf"            /data/qnxgui/fonts/DejaVuSansMono.ttf
+guest_put "$FONTSRC/DejaVuSansMono-Bold.ttf"       /data/qnxgui/fonts/DejaVuSansMono-Bold.ttf
+guest_put "$FONTSRC/NotoSansMonoCJKkr-Regular.otf" /data/qnxgui/fonts/NotoSansMonoCJKkr-Regular.otf
+guest 'cat > /data/qnxgui/fonts/fonts.conf <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/data/qnxgui/fonts</dir>
+  <cachedir>/data/qnxgui/fonts-cache</cachedir>
+</fontconfig>
+EOF
+cp /data/qnxgui/fonts/fonts.conf /etc/fonts/fonts.conf'
+
+if [ -x "$APPSRC/simple-terminal/st" ]; then
+  $SCP "$APPSRC/simple-terminal/st" root@127.0.0.1:/data/qnxgui/st >/dev/null 2>&1
+fi
+if ! guest 'test -s /data/qnxgui/terminfo/s/st-256color'; then
+  guest_put "$SDPBIN/tic" /data/qnxgui/tic
+  $SCP "$APPSRC/simple-terminal/st.info" root@127.0.0.1:/data/qnxgui/st.info >/dev/null 2>&1
+  guest '
+    export LD_LIBRARY_PATH=/proc/boot:/system/lib:/system/lib/dll
+    chmod +x /data/qnxgui/tic
+    rm -rf /data/qnxgui/terminfo && mkdir -p /data/qnxgui/terminfo
+    /data/qnxgui/tic -o /data/qnxgui/terminfo /data/qnxgui/st.info 2>/dev/null
+    test -s /data/qnxgui/terminfo/s/st-256color && echo "    terminfo: installed" || echo "    terminfo: FAILED"
+  '
+fi
+
+# make the "Cube" icon launch something that exists (GTK4 demo isn't built)
+guest 'test -x /data/qnxgui/gtk4-demo || sed -i "s#/data/qnxgui/gtk4-demo#/data/qnxgui/vk-gears#" /system/etc/desktop_files/cube.desktop 2>/dev/null; true'
+
+# ---------------------------------------------------------------------------
+say "Starting launcher (fullscreen-winmgr + demolauncher)"
+guest '
+export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
+export LD_PRELOAD=/proc/boot/libm.so.3
+export FONTCONFIG_FILE=/data/qnxgui/fonts/fonts.conf
+export TERMINFO=/data/qnxgui/terminfo
+export TERM=st-256color
+# Control is the taskbar modifier: macOS Screen Sharing sends Option as an
+# unrecognised modifier, but Control arrives correctly.
+export WINMGR_KEYMOD=ctrl
+export WINMGR_HOTKEY=tab
+# -d makes Delete actually slay the selected window (without it the winmgr only
+# asks the app to close, which the sample apps ignore)
+on -d /data/qnxgui/bin/fullscreen-winmgr -s demolauncher,st,gtk -d </dev/null >/data/qnxgui/winmgr.log 2>&1
+sleep 2
+on -d /data/qnxgui/bin/demolauncher -a /system/etc/desktop_files </dev/null >/data/qnxgui/demolauncher.log 2>&1
+sleep 5
+pidin arg 2>/dev/null | grep -q "[d]emolauncher" && echo "    launcher: UP" || echo "    launcher: FAILED"
+'
+
+# ---------------------------------------------------------------------------
+say "Starting VNC server (input-capable: mouse + keyboard -> Screen)"
+say "    VNC password: $VNCPASS"
+guest '
+export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
+export LD_PRELOAD=/proc/boot/libm.so.3
+slay -f vncserv 2>/dev/null; sleep 1
+/data/qnxgui/bin/vncserv -password='"$VNCPASS"'
+on -d /data/qnxgui/bin/vncserv -display=1 -auth </dev/null >/data/qnxgui/vncserv.log 2>&1
+sleep 2
+pidin arg 2>/dev/null | grep -q "[v]ncserv" && echo "    vncserv: UP (auth required)" || echo "    vncserv: FAILED"
+'
+
+# ---------------------------------------------------------------------------
+say "Ready — QNX Everywhere desktop is running (HVF, native speed)"
+echo
+echo "    View / interact:   open vnc://localhost:5900   (password: $VNCPASS)"
+echo "    Guest shell (ssh): ssh -i $KEY -p 2222 root@127.0.0.1"
+echo "    Window mgmt:       Ctrl+Tab = switch,  Ctrl+Q / Ctrl+Shift+Del = close"
+echo "    Serial log:        $SERIAL"
+echo

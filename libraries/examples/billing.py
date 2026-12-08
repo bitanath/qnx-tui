@@ -1,4 +1,4 @@
-"""billing.py — a longer sample module for swatcat's pager.
+"""billing.py — a longer sample module for xman's pager.
 
 Exercises most of what the viewer colours: docstrings, comments, decorators,
 f-strings, numbers, keywords, a handful of classes and functions, and enough

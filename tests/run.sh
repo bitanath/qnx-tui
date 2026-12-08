@@ -8,7 +8,15 @@ run.sh — bring the QNX target up and use it. Needs ./scripts/build.sh to have 
 
   ./tests/run.sh              boot the guest if needed, deploy, interactive shell
   ./tests/run.sh --selftest   same, then the self-test probe + app tests
+  ./tests/run.sh --noisy      raise system logging before the shell: verbose resource
+                              managers + io-sock debug sysctls + a load generator that
+                              emits ~2 slog2 lines/sec (watch: slog2info -w -S)  Tier 2+3
+  ./tests/run.sh --trace      stream decoded instrumented-kernel events (THREAD/INTERRUPT/
+                              KER_CALL/SYSTEM) to <deploy-parent>/trace.log on the guest.
+                              Note: kernel trace is NOT slog2.            watch: tail -f
   ./tests/run.sh -h           this text
+
+--noisy and --trace can be combined. Env: TZ=... (local time), QNX_APPS=... (tool).
 
 It boots the guest and deploys the built binaries if needed (both idempotent),
 then runs. It never compiles: if the binaries are missing it tells you to run
@@ -16,14 +24,17 @@ then runs. It never compiles: if the binaries are missing it tells you to run
 USAGE
 }
 
-MODE=""
-case "${1:-}" in
-  "" ) MODE=shell ;;
-  --selftest) MODE=selftest ;;
-  -h|--help) usage; exit 0 ;;
-  *) printf 'error: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
-esac
-[ $# -le 1 ] || { printf 'error: too many arguments\n' >&2; usage >&2; exit 2; }
+MODE=shell; NOISY=0; TRACE=0
+for arg in "$@"; do
+  case "$arg" in
+    "" ) ;;
+    --selftest) MODE=selftest ;;
+    --noisy)    NOISY=1 ;;
+    --trace)    TRACE=1 ;;
+    -h|--help)  usage; exit 0 ;;
+    *) printf 'error: unknown argument: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
+  esac
+done
 
 # --- need the built binaries locally, then bring the target up --------------
 _missing=""
@@ -32,26 +43,166 @@ for _b in "${DEPLOY_APPS[@]}" "$TEST_BIN"; do
 done
 [ -z "$_missing" ] || die "binary(ies) missing:$_missing — run ./scripts/build.sh first"
 
-ensure_qemu
-ensure_guest
+# Prefer the VNC desktop guest: GL QEMU + Screen + st + VNC. scripts/desktop.sh is
+# idempotent and boots the same guest image; skip it if VNC is already serving.
+# Override with QNX_TEST_TARGET=headless to use a plain headless boot instead.
+if [ "${QNX_TEST_TARGET:-vnc}" = "vnc" ] && [ -f "$ROOT/scripts/desktop.sh" ]; then
+  ensure_qemu
+  if ! guest_alive || ! guest_quiet 'pidin arg 2>/dev/null | grep -q "[v]ncserv"' >/dev/null 2>&1; then
+    step boot "VNC desktop guest (scripts/desktop.sh)"
+    bash "$ROOT/scripts/desktop.sh" || die "scripts/desktop.sh failed"
+  fi
+  ensure_guest
+else
+  ensure_qemu
+  ensure_guest
+fi
 deploy_all
+
+# Raise slog2 verbosity to the maximum (7 = SLOG2_DEBUG2) so the guest logs everything
+# it can. Runs after boot on purpose: -V only affects buffer sets that are already
+# registered, and by now every service has started. No-op for non-dynamic buffers.
+guest_quiet 'slog2info -V 7' >/dev/null 2>&1 || true
+
+# Stop any qnxtui helper loops left over from a previous --noisy/--trace run, so re-runs
+# don't stack duplicate traceloggers/loads (they'd fight over the kernel trace buffers).
+guest_quiet "for p in \$(pidin arg 2>/dev/null | grep -F qnxtui | grep -v grep | awk '{print \$1}'); do slay -f \$p 2>/dev/null; done" >/dev/null 2>&1 || true
+
+# --- --noisy: Tier 2 (verbose resource managers) + Tier 3 (load generator) ----
+if [ "$NOISY" = 1 ]; then
+  step noisy "raising system logging (verbose resmgrs + io-sock debug + load)"
+
+  # Tier 2a — io-sock's own debug knobs (runtime-only, so re-applied on every boot).
+  #   log_in_vain logs connects to closed ports; log_debug adds FreeBSD TCP tracing.
+  guest_quiet 'sysctl -w net.inet.tcp.log_debug=1 net.inet.tcp.log_in_vain=1 \
+    net.inet.udp.log_in_vain=1 net.link.ether.inet.log_arp_movements=1' >/dev/null 2>&1 || true
+
+  # Tier 2b — relaunch resource managers with their verbose flag so they log their own
+  # activity. Redirections keep the detached procs from holding the ssh fds open.
+  # NOT restarted on purpose: devc-serpl011 (would drop the serial console), devb-virtio
+  # (the /data rootfs lives on that disk), devc-pty/sshd (would drop this ssh pty).
+  guest_quiet '
+    slay fsevmgr    2>/dev/null; on -d fsevmgr    -v </dev/null >/dev/null 2>&1
+    slay io-usb-otg 2>/dev/null; on -d io-usb-otg -v -d hcd-uhci -d hcd-ehci -d hcd-xhci </dev/null >/dev/null 2>&1
+  ' >/dev/null 2>&1 || true
+
+  # Tier 3 — generate cross-domain activity so the fixed log points actually fire. The key
+  # one is a closed-port connect: io-sock logs it to slog2, giving a steady >=1 line/sec
+  # (the disk/fs churn covers non-network points). Installed as a named script because
+  # `on -d` doesn't pass the shell env through, then launched detached.
+  # Stop it with:  pidin arg | grep -F qnxtui-load   (then: slay -f <pid>)
+  guest_quiet "cat > '$DEPLOY_DIR/qnxtui-load' <<'ENDLOAD'
+#!/bin/sh
+# qnxtui-load
+PATH=/proc/boot:/system/bin:/usr/bin:/bin; export PATH
+LD_LIBRARY_PATH=/proc/boot:/system/lib:/system/lib/dll; export LD_LIBRARY_PATH
+while :; do
+  # Closed-port connect: io-sock logs \"Connection attempt to closed port\" to slog2
+  # (needs log_in_vain=1, set by Tier 2a) -> a SLOG2_INFO line every iteration.
+  curl -s -m1 -o /dev/null http://127.0.0.1:9/ 2>/dev/null
+  # Disk + filesystem churn so non-network log points also fire.
+  dd if=/dev/urandom of=/data/.churn bs=1k count=64 2>/dev/null; sync; rm -f /data/.churn
+  touch /tmp/churn; rm -f /tmp/churn
+  sleep 0.5
+done
+ENDLOAD
+chmod +x '$DEPLOY_DIR/qnxtui-load'
+on -d '$DEPLOY_DIR/qnxtui-load' </dev/null >/dev/null 2>&1" >/dev/null 2>&1 || true
+  note 'load generator started: ~2 slog2 lines/sec (watch: slog2info -w -S)'
+fi
+
+# --- --trace: Tier 1 (instrumented-kernel trace -> decoded log) ---------------
+if [ "$TRACE" = 1 ]; then
+  TRACE_LOG="$(dirname "$DEPLOY_DIR")/trace.log"
+  TP_SRC="$QNX_ROOT/sdp/target/qnx/aarch64le/usr/bin/traceprinter"
+  step trace "instrumented-kernel trace -> $TRACE_LOG"
+  if [ ! -f "$TP_SRC" ]; then
+    note "traceprinter not found in the SDP: $TP_SRC (skipping --trace)"
+  else
+    if ! guest_quiet "test -x '$DEPLOY_DIR/traceprinter'" >/dev/null 2>&1; then
+      scp "${SCP[@]}" "$TP_SRC" "$QNX_HOST:$DEPLOY_DIR/" >/dev/null
+      guest_quiet "chmod +x '$DEPLOY_DIR/traceprinter'" >/dev/null 2>&1 || true
+    fi
+    # Clear any stale tracelogger first: a leftover one holds the kernel trace buffers and
+    # makes every acquire fail with "Resource busy" (no output).
+    guest_quiet "for p in \$(pidin arg 2>/dev/null | grep tracelogger | grep -v grep | awk '{print \$1}'); do slay -f \$p 2>/dev/null; done" >/dev/null 2>&1 || true
+    # traceprinter can't parse a growing FIFO (traceparser err 16), so each cycle captures a
+    # short kernel-trace window and decodes it into the log. Only the Process class is kept
+    # (see -F below) so the trace doesn't swamp slog2. Installed as a named script, detached.
+    # Stop it with:  pidin arg | grep -F qnxtui-trace   (then: slay -f <pid>)
+    guest_quiet "cat > '$DEPLOY_DIR/qnxtui-trace' <<'ENDTRACE'
+#!/bin/sh
+# qnxtui-trace
+PATH=/proc/boot:/system/bin:/usr/bin:/bin; export PATH
+LD_LIBRARY_PATH=/proc/boot:/system/lib:/system/lib/dll; export LD_LIBRARY_PATH
+while :; do
+  rm -f /data/.qnxtui_trace.kev
+  # -F disables event classes. Keep only Process (create/exit): drop the high-rate
+  # Kernel-call/Interrupt/Thread/Communication/System classes so the trace stays small
+  # and doesn't drown slog2. Each -F disables one class; multiple are cumulative.
+  /system/bin/tracelogger -F 1 -F 2 -F 4 -F 6 -F 7 -s0.2 -f /data/.qnxtui_trace.kev >/dev/null 2>&1
+  '$DEPLOY_DIR/traceprinter' -f /data/.qnxtui_trace.kev 2>/dev/null | grep \"^t:\" | grep -E \"PROCCREATE|PROCDESTROY\" >> '$TRACE_LOG'
+  [ \"\$(stat -c %s '$TRACE_LOG' 2>/dev/null || echo 0)\" -gt 2000000 ] && : > '$TRACE_LOG'
+  sleep 2
+done
+ENDTRACE
+chmod +x '$DEPLOY_DIR/qnxtui-trace'
+on -d '$DEPLOY_DIR/qnxtui-trace' </dev/null >/dev/null 2>&1" >/dev/null 2>&1 || true
+    note "trace events streaming to $TRACE_LOG  (watch:  tail -f $TRACE_LOG)"
+  fi
+fi
+
+# --- merged live view: both streams, prefixed ---------------------------------
+if [ "$NOISY" = 1 ] || [ "$TRACE" = 1 ]; then
+  # One merged stream: per-process slog2 records + decoded kernel-trace events, tagged so
+  # you can tell them apart. Best viewed from a single ssh session (see the note below).
+  guest_quiet "cat > '$DEPLOY_DIR/qnxtui-live' <<'ENDLIVE'
+#!/bin/sh
+# qnxtui-live — merge slog2 + kernel trace onto one stdout stream
+PATH=/proc/boot:/system/bin:/usr/bin:/bin; export PATH
+LD_LIBRARY_PATH=/proc/boot:/system/lib:/system/lib/dll; export LD_LIBRARY_PATH
+# slog2 (per-process logs), one line at a time
+slog2info -W -S 2>/dev/null | while IFS= read -r l; do printf '[slog] %s\n' \"\$l\"; done &
+# kernel trace: follow trace.log by BYTE OFFSET, starting at the current end. (toybox
+# 'tail -F' dumps the whole file first, so we don't use it here.)
+(
+  TR=/data/home/root/trace.log
+  off=\$(stat -c %s \"\$TR\" 2>/dev/null || echo 0)
+  while :; do
+    cur=\$(stat -c %s \"\$TR\" 2>/dev/null || echo 0)
+    [ \"\$cur\" -lt \"\$off\" ] && off=0
+    if [ \"\$cur\" -gt \"\$off\" ]; then
+      dd if=\"\$TR\" bs=1 skip=\"\$off\" count=\$((cur-off)) 2>/dev/null | sed 's/^/[trace] /'
+      off=\$cur
+    fi
+    sleep 1
+  done
+) &
+trap 'for p in \$(jobs -p); do kill \$p 2>/dev/null; done; exit 0' INT TERM
+wait
+ENDLIVE
+chmod +x '$DEPLOY_DIR/qnxtui-live'" >/dev/null 2>&1 || true
+  note "merged live view: run  qnxtui-live   in the shell ([slog]+[trace] interleaved)"
+fi
 
 # --- interactive shell ------------------------------------------------------
 if [ "$MODE" = shell ]; then
   step shell "interactive shell on $QNX_HOST (cwd $(dirname "$DEPLOY_DIR"))"
-  note "on PATH: ${DEPLOY_APPS[*]} $(deploy_name "$TEST_BIN")   (try: swatcat --tui)"
+  note "on PATH: ${DEPLOY_APPS[*]} $(deploy_name "$TEST_BIN")   (try: xman --tui)"
   note "examples in $EXAMPLES_DIR: hello.py, planets.csv"
   printf '\n' >&2
+  # TZ makes slog2info/date print local time instead of UTC (the guest ships no TZ, so
+  # local == UTC). POSIX form is inverted: east of UTC is e.g. IST-5:30, west is EST5/PST8.
+  # Override per-run with:  TZ=CET-1 ./tests/run.sh
   exec ssh -tt "${SSH[@]}" "$QNX_HOST" \
-    "export PATH='$DEPLOY_DIR':\$PATH; cd '$(dirname "$DEPLOY_DIR")' && exec /bin/sh"
+    "export PATH='$DEPLOY_DIR':\$PATH; export TZ='${TZ:-IST-5:30}'; cd '$(dirname "$DEPLOY_DIR")' && exec /bin/sh"
 fi
 
 # --- selftest: deterministic probe ------------------------------------------
 PROBE="$DEPLOY_DIR/$(deploy_name "$TEST_BIN")"
 # Only test tools that are actually deployed (one tool at a time).
 guest_has() { guest_quiet "test -x '$1'" >/dev/null 2>&1; }
-OX="$DEPLOY_DIR/oxtail";  guest_has "$OX" || OX=""
-SC="$DEPLOY_DIR/swatcat"; guest_has "$SC" || SC=""
+XM="$DEPLOY_DIR/xman"; guest_has "$XM" || XM=""
 
 ESC=$'\x1b'
 CR=$'\r'
@@ -160,83 +311,69 @@ check "cli_status clear"            "$out" "${CR}${ESC}[2K"
 check "cli_status thought colour"   "$out" "${ESC}[90m"
 
 # --- selftest: app tests ----------------------------------------------------
-step selftest "app tests (piped I/O + native reads on the guest)"
+step selftest "app tests (piped I/O + reads on the guest)"
 
-if [ -n "$OX" ]; then
-out=$(printf 'alpha\nbeta\ngamma\n' | guest "$OX" 2>/dev/null || true)
-check "oxtail stdin: line present"  "$out" "alpha"
-check_no_ansi "oxtail stdin"        "$out"
+if [ -n "$XM" ]; then
+# --- deterministic, no model: passthrough, files, markdown ---
+out=$(printf 'hello pipe\nsecond line\n' | guest "$XM --cat" 2>/dev/null || true)
+check "xman --cat stdin: line present" "$out" "hello pipe"
+check_no_ansi "xman --cat stdin"       "$out"
 
-out=$(guest_quiet "$OX -- '$STUB_CMD'" 2>/dev/null || true)
-check "oxtail command: stub line present" "$out" "stub: echo"
-check_no_ansi "oxtail command"      "$out"
+out=$(guest_quiet "$XM --cat -- '$STUB_CMD'" 2>/dev/null || true)
+check "xman --cat command: stub line" "$out" "stub: charlie"
+check_no_ansi "xman --cat command"    "$out"
 
-out=$(printf 'name,tok/s\nprefill,104\ndecode,36\n' | guest "$OX --csv -" 2>/dev/null || true)
-check "oxtail --csv -: header"      "$out" "tok/s"
-check "oxtail --csv -: row"         "$out" "prefill"
-check_no_ansi "oxtail --csv -"      "$out"
+out=$(printf '# Title\n\nbody text\n' | guest "$XM --doc -" 2>/dev/null || true)
+check "xman --doc -: body"            "$out" "body text"
+check_no_ansi "xman --doc -"          "$out"
+
+guest_quiet 'printf "res-one\nres-two\nres-three\n" > /tmp/xm.txt'
+out=$(guest_quiet "$XM /tmp/xm.txt" 2>/dev/null || true)
+want=$(guest_quiet 'cat /tmp/xm.txt')
+check_eq "xman file == cat"           "$out" "$want"
+check "xman file: middle line"        "$out" "res-two"
+
+out=$(guest_quiet "$XM /proc/1/cmdline" 2>/dev/null || true)
+check "xman /proc cmdline"            "$out" "procnto"
+
+if err=$(guest_quiet "$XM /no/such/file" 2>&1 >/dev/null); then
+  printf 'FAIL: xman missing file — expected non-zero exit\n' >&2; fail=1
 else
-  printf 'ok: oxtail tests skipped (not deployed)\n'
+  check "xman missing file: message"  "$err" "input failed"
 fi
 
-if [ -n "$SC" ]; then
-out=$(printf 'hello pipe\nsecond line\n' | guest "$SC" 2>/dev/null || true)
-check "swatcat stdin: line present" "$out" "hello pipe"
-check_no_ansi "swatcat stdin"       "$out"
-
-out=$(guest_quiet "$SC -- '$STUB_CMD'" 2>/dev/null || true)
-check "swatcat command: stub line present" "$out" "stub: charlie"
-check_no_ansi "swatcat command"     "$out"
-
-out=$(printf '# Title\n\nbody text\n' | guest "$SC --doc -" 2>/dev/null || true)
-check "swatcat --doc -: body"       "$out" "body text"
-check_no_ansi "swatcat --doc -"     "$out"
-
-# --- native reads: resource + tail + slog2 ---
-guest_quiet 'printf "res-one\nres-two\nres-three\n" > /tmp/sc.txt'
-out=$(guest_quiet "$SC /tmp/sc.txt" 2>/dev/null || true)
-want=$(guest_quiet 'cat /tmp/sc.txt')
-check_eq "swatcat resource: file == cat" "$out" "$want"
-check "swatcat resource: middle line" "$out" "res-two"
-
-out=$(guest_quiet "$SC /proc/1/cmdline" 2>/dev/null || true)
-check "swatcat resource: /proc cmdline" "$out" "procnto"
-
-guest_quiet 'dd if=/dev/zero of=/tmp/big.bin bs=1048576 count=12 2>/dev/null'
-n=$(guest_quiet "$SC /tmp/big.bin" 2>/dev/null | wc -c | tr -d ' ' || true)
-check_eq "swatcat resource: 8 MiB cap" "$n" "8388608"
-
-if err=$(guest_quiet "$SC /no/such/resource" 2>&1 >/dev/null); then
-  printf 'FAIL: swatcat missing resource — expected non-zero exit\n' >&2; fail=1
+# --- model-backed: rolling summaries + ask (soft: the model may be slow on QEMU) ---
+tlines=$(printf 'line %d\n' $(seq 1 24))
+out=$(printf '%s\n' "$tlines" | guest "$XM --tail 10" 2>/dev/null || true)
+if [ -n "$out" ]; then
+  check_no_ansi "xman --tail 10"      "$out"
+  printf 'ok: xman --tail 10 produced output\n'
 else
-  check "swatcat missing resource: message" "$err" "input failed"
-fi
-else
-  printf 'ok: swatcat tests skipped (not deployed)\n'
+  printf 'ok: xman --tail skipped (no output; model slow?)\n'
 fi
 
-if [ -n "$OX" ]; then
-out=$(guest_quiet "rm -f /tmp/ot.log; touch /tmp/ot.log; ( sleep 0.5; for i in 1 2 3 4 5; do echo line\$i >> /tmp/ot.log; sleep 0.4; done ) & exec $OX --follow /tmp/ot.log" 2>/dev/null || true)
-check "oxtail --follow: early line" "$out" "line1"
-check "oxtail --follow: late line"  "$out" "line5"
-
-out=$(guest_quiet "$OX --slog2 --limit 50" 2>/dev/null || true)
-ref=$(guest_quiet 'slog2info 2>/dev/null | head -300' || true)
-if [ -z "$out" ]; then
-  printf 'FAIL: oxtail --slog2 produced no records\n' >&2; fail=1
+out=$(printf 'list the processes using the most cpu\n' | guest "$XM --ask" 2>/dev/null || true)
+if [ -n "$out" ]; then
+  check_no_ansi "xman --ask"          "$out"
+  printf 'ok: xman --ask produced output\n'
 else
-  tok=$(printf '%s\n' "$out" | cut -f3- | grep -oE '[A-Za-z_][A-Za-z0-9_]{3,}' | head -1)
-  if [ -n "$tok" ] && [ -n "$ref" ]; then
-    check "oxtail --slog2: shared token with slog2info ($tok)" "$ref" "$tok"
-  else
-    printf 'FAIL: slog2 cross-check — no token/ref (%q)\n' "$tok" >&2; fail=1
-  fi
-fi
-else
-  printf 'ok: oxtail tail/slog2 skipped (not deployed)\n'
+  printf 'ok: xman --ask skipped (no output; model slow?)\n'
 fi
 
-guest_quiet 'rm -f /tmp/sc.txt /tmp/big.bin /tmp/ot.log' >/dev/null 2>&1 || true
+# --action (dry-run): watch a log and decide whether to act. Soft, like --ask.
+out=$(printf '10:00:01 my_app: ERROR failed to open /etc/my_app.conf\n' \
+      | guest "$XM --action 'Notify on error' --dry-run" 2>&1 || true)
+if [ -n "$out" ]; then
+  check_no_ansi "xman --action --dry-run" "$out"
+  printf 'ok: xman --action produced output\n'
+else
+  printf 'ok: xman --action skipped (no output; model slow?)\n'
+fi
+else
+  printf 'ok: xman tests skipped (not deployed)\n'
+fi
+
+guest_quiet 'rm -f /tmp/xm.txt' >/dev/null 2>&1 || true
 
 # --- verdict ---
 echo

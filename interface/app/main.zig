@@ -89,12 +89,22 @@ fn reportStats(s: llms.Summary) void {
     });
 }
 
+const ParityArgs = struct {
+    gguf: []const u8,
+    ppm: []const u8,
+    width: usize,
+    height: usize,
+    query: []const u8,
+    max_new: usize,
+};
+
 const Args = struct {
     prompt: []const u8 = SMOKE_PROMPT,
     model: ?[]const u8 = null,
     debug: bool = false,
     selftest: bool = false,
     component: ?[]const u8 = null,
+    parity: ?ParityArgs = null,
 };
 
 const USAGE =
@@ -132,6 +142,17 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
             if (i + 1 >= n) return error.BadArgs;
             i += 1;
             args.component = std.mem.span(argv[i]);
+        } else if (std.mem.eql(u8, a, "--falcon-parity")) {
+            if (i + 6 >= n) return error.BadArgs;
+            args.parity = .{
+                .gguf = std.mem.span(argv[i + 1]),
+                .ppm = std.mem.span(argv[i + 2]),
+                .width = std.fmt.parseInt(usize, std.mem.span(argv[i + 3]), 10) catch return error.BadArgs,
+                .height = std.fmt.parseInt(usize, std.mem.span(argv[i + 4]), 10) catch return error.BadArgs,
+                .query = std.mem.span(argv[i + 5]),
+                .max_new = std.fmt.parseInt(usize, std.mem.span(argv[i + 6]), 10) catch return error.BadArgs,
+            };
+            i += 6;
         } else if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) {
             out(USAGE);
             _exit(0);
@@ -627,11 +648,85 @@ fn renderOneComponent(name: []const u8) void {
     out("\n--- end ---\n");
 }
 
+//MARK: - temporary Falcon GGUF parity harness (delete once parity is verified)
+
+fn ppmPixels(data: []const u8) ?[]const u8 {
+    var i: usize = 0;
+    var tok: usize = 0;
+    while (tok < 4 and i < data.len) {
+        while (i < data.len and (data[i] == ' ' or data[i] == '\n' or data[i] == '\r' or data[i] == '\t')) i += 1;
+        if (i < data.len and data[i] == '#') {
+            while (i < data.len and data[i] != '\n') i += 1;
+            continue;
+        }
+        while (i < data.len and data[i] != ' ' and data[i] != '\n' and data[i] != '\r' and data[i] != '\t') i += 1;
+        tok += 1;
+    }
+    if (i < data.len) i += 1;
+    return data[i..];
+}
+
+fn runFalconParity(p: ParityArgs) void {
+    const gpa = std.heap.page_allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const gd = std.Io.Dir.cwd().readFileAlloc(io, p.gguf, a, std.Io.Limit.unlimited) catch {
+        err("falcon-parity: read gguf failed\n");
+        _exit(1);
+    };
+    e.model_set_data(gd.ptr, gd.len);
+
+    const model = e.model_create_ex("", 16, 0.0, 0.9, 40) orelse {
+        err("falcon-parity: model_create failed\n");
+        _exit(1);
+    };
+    defer e.model_free(model);
+
+    const pv = std.Io.Dir.cwd().readFileAlloc(io, p.ppm, a, std.Io.Limit.unlimited) catch {
+        err("falcon-parity: read ppm failed\n");
+        _exit(1);
+    };
+    const rgb = ppmPixels(pv) orelse {
+        err("falcon-parity: bad ppm\n");
+        _exit(1);
+    };
+    const qbuf = a.alloc(u8, p.query.len + 1) catch _exit(1);
+    @memcpy(qbuf[0..p.query.len], p.query);
+    qbuf[p.query.len] = 0;
+    const qp: [*:0]const u8 = @ptrCast(qbuf.ptr);
+
+    var boxes: [256]e.Box = undefined;
+    const n = e.cyclops_detect(model, rgb.ptr, p.width, p.height, qp, &boxes, boxes.len, p.max_new);
+    if (n < 0) {
+        err("falcon-parity: detect failed\n");
+        _exit(1);
+    }
+    var buf: [65536]u8 = undefined;
+    var w2 = std.Io.Writer.fixed(&buf);
+    w2.print("{{\"detections\":[", .{}) catch {};
+    var i: usize = 0;
+    while (i < @as(usize, @intCast(n))) : (i += 1) {
+        w2.print("{s}{{\"xy\":[{d},{d}],\"hw\":[{d},{d}]}}", .{
+            if (i > 0) "," else "", boxes[i].x, boxes[i].y, boxes[i].h, boxes[i].w,
+        }) catch {};
+    }
+    w2.print("]}}\n", .{}) catch {};
+    out(w2.buffered());
+}
+
+//MARK: - end temporary parity harness
+
 export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     g_args = parseArgs(argv, argc) catch {
         out(USAGE);
         return 2;
     };
+    if (g_args.parity) |p| {
+        runFalconParity(p);
+        return 0;
+    }
     if (comptime build_flags.selftest) {
         if (g_args.component) |name| {
             renderOneComponent(name);

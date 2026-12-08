@@ -4,18 +4,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
 
-usage() { printf 'usage: %s [--app oxtail|swatcat|decide] [--model LFM|Qwen] [--clean]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s [--app xman] [--model LFM|GLiDE] [--clean]\n' "$0" >&2; exit 2; }
 
-APP_NAMES=(oxtail swatcat decide)
-SWATCAT_MODEL="Qwen"   # NOTE: Change this to LFM for fast but inaccurate.. and Qwen for slow and large but accurate 
-app_model() { case "$1" in oxtail) printf 'Qwen' ;; swatcat) printf "$SWATCAT_MODEL" ;; decide) printf 'GLiDE' ;; *) printf 'LFM' ;; esac; }
+APP_NAMES=(xman cyclops)
+app_model() { case "$1" in xman) printf 'LFM' ;; cyclops) printf 'FALCON' ;; *) printf 'LFM' ;; esac; }
 
 model_fields() {
   case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
     LFM)      printf 'LFM LFM3-1.7B-Q5_K_M.gguf' ;;
-    QWEN)     printf 'Qwen Qwen3.5-4B-Q5_K_M.gguf' ;;
     GLIDE)    printf 'GLiDE GLiDE-0.8B-Q5_K_M.gguf' ;;
-    KNOWLINE) printf 'KnowLine KnowLine-4B-Gen5.5.Q5_K_M.gguf' ;;
+    FALCON)   printf 'FALCON Falcon-Perception-0.6B-F16.gguf' ;;
     *) return 1 ;;
   esac
 }
@@ -37,15 +35,13 @@ while [ $# -gt 0 ]; do
       cat <<'USAGE'
 qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
 
-  ./scripts/build.sh [--app oxtail|swatcat|decide] [--model LFM|Qwen] [--clean]
+  ./scripts/build.sh [--app xman] [--model LFM|GLiDE] [--clean]
 
-Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (oxtail,
-swatcat, decide). Each gets its OWN GGUF **baked into the executable**:
+Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (xman).
+Each gets its OWN GGUF **baked into the executable**:
 
   qnx-tui  framework smoke test          --model (default LFM)
-  swatcat  viewer + --doc + --tui        Qwen
-  oxtail   tailer + --csv                Qwen
-  decide   decision (JSON in/out)        GLiDE
+  xman     documents + logs + --ask      LFM3-1.7B
 
 `--app NAME` builds only that app (and skips the framework binary); `--model` overrides
 the framework binary's model only — the apps keep their fixed models. Neither flag
@@ -72,14 +68,14 @@ USAGE
     *) usage ;;
   esac
 done
-[ "${#APPS[@]}" -ne 0 ] || APPS=("${APP_NAMES[@]}")
+[ "${#APPS[@]}" -ne 0 ] || APPS=("xman")
 for a in "${APPS[@]}"; do
   printf '%s\n' "${APP_NAMES[@]}" | grep -qx "$a" || { printf 'error: unknown app %s\n' "$a" >&2; usage; }
 done
 
 case "$(printf '%s' "$MODEL" | tr '[:lower:]' '[:upper:]')" in
-  LFM) MODEL="LFM" ;; QWEN) MODEL="Qwen" ;;
-  *) printf 'error: --model takes LFM or Qwen (got %s)\n' "$MODEL" >&2; usage ;;
+  LFM) MODEL="LFM" ;; GLIDE) MODEL="GLiDE" ;;
+  *) printf 'error: --model takes LFM or GLiDE (got %s)\n' "$MODEL" >&2; usage ;;
 esac
 read -r MODEL_NAME MODEL_FILE <<<"$(model_fields "$MODEL")"
 
@@ -95,6 +91,8 @@ QCC_V="gcc_ntoaarch64le"
 MCPU="${QNX_TUI_MCPU:-generic+dotprod+i8mm+fullfp16}"
 SDP="${QNX_SDP:-${QNX_ROOT:-$HOME/.qnx/qnx-env}/sdp}"
 SDP_C="$(printf '%s' "$SDP" | sed -E 's|^/Users/|/home/|')"
+DESKTOP="${QNX_DESKTOP:-${QNX_ROOT:-$HOME/.qnx/qnx-env}/sdp-desktop}"
+DESKTOP_LIB_C="$(printf '%s/target/qnx/aarch64le/lib' "$DESKTOP" | sed -E 's|^/Users/|/home/|')"
 
 step() { printf '\n== [%s] %s ==\n' "$1" "$2"; }
 hostpath() { printf '%s' "$1" | sed -E 's|^/Users/|/home/|'; }
@@ -206,9 +204,8 @@ COMPONENTS=( --dep dsl --dep spec --dep streaming_status --dep width --dep table
 SESSION_MODULE=( --dep dsl --dep views --dep theme --dep scene --dep terminal \
   -Msession="$ROOT/interface/app/session.zig" )
 KITS=( --dep agents --dep llms --dep terminal \
-  --dep qnx_resource --dep qnx_tail --dep qnx_slog2 \
+  --dep qnx_tail --dep qnx_slog2 \
   -Mkits="$ROOT/interface/app/kits.zig" \
-  -Mqnx_resource="$ROOT/interface/library/qnx_resource.zig" \
   -Mqnx_tail="$ROOT/interface/library/qnx_tail.zig" \
   -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
 SPARK=( --dep dither_utils -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
@@ -246,7 +243,7 @@ for n in "${APPS[@]}"; do
   write_model_zig "$B/$n/model.zig" "$amname"
   echo "   $n (self-contained app, model $am)"
   case "$n" in
-    swatcat)
+    xman)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep session --dep components --dep kits \
         --dep width --dep table_format )
@@ -254,16 +251,10 @@ for n in "${APPS[@]}"; do
       EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
         "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" \
         "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
-    oxtail)
-      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
-        --dep scene --dep terminal --dep table_format --dep kits )
-      MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
-      EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
-        "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" "${KITS[@]}" ) ;;
-    decide)
-      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep kits )
-      MORE=( -Mterminal="$ROOT/interface/app/terminal.zig" )
-      EXTRA=( "${KITS[@]}" ) ;;
+    cyclops)
+      ROOT_DEPS=( --dep agents --dep model --dep llms )
+      MORE=()
+      EXTRA=() ;;
     *)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep kits )
@@ -274,14 +265,14 @@ for n in "${APPS[@]}"; do
   VARG=()
   if [ -f "$B/$n/views.zig" ]; then VARG=( --dep dsl --dep interface -Mviews="$B/$n/views.zig" ); fi
   zig_obj "$ROOT/apps/$n/$n.zig" "$B/obj/${n}_$ARCH.o" \
-    "${ROOT_DEPS[@]}" \
+    ${ROOT_DEPS[@]+"${ROOT_DEPS[@]}"} \
     -Mroot="$ROOT/apps/$n/$n.zig" \
     --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
     -Mbuild_opts="$Q/build_opts_qnx.zig" \
     -Mmodel="$B/$n/model.zig" \
     ${VARG[@]+"${VARG[@]}"} \
     --dep agents -Mllms="$ROOT/interface/app/llms.zig" \
-    "${MORE[@]}" "${EXTRA[@]}"
+    ${MORE[@]+"${MORE[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}
 done
 
 echo "   qnx-tui_selftest (main.zig --selftest, full UI, no model)"
@@ -332,7 +323,9 @@ docker exec qnx-qsc bash -c "
 
   for b in $UI_BINS; do
     echo \"   linking \$b\"
-    qcc -V$QCC_V '$CB/obj/'\$b'_$ARCH.o' \$UI_OBJS -o '$CB/bin/'\$b'_$ARCH' -lm -lc++ -lsocket -lslog2parse
+    XLIB=''
+    case \"\$b\" in cyclops) XLIB='-lscreen' ;; esac
+    qcc -V$QCC_V '$CB/obj/'\$b'_$ARCH.o' \$UI_OBJS \$XLIB -o '$CB/bin/'\$b'_$ARCH' -lm -lc++ -lsocket -lslog2parse
   done
 
   file '$CB/bin/'*_$ARCH | sed 's/^/   /'

@@ -1133,6 +1133,7 @@ fn bpeEncode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![
     if (ctx.tokenizer) |tok| {
         if (isLlama3Pre(tok.pre)) return llama3Encode(ctx, text, allocator);
         if (std.mem.eql(u8, tok.pre, "qwen35")) return qwen35Encode(ctx, text, allocator);
+        if (std.mem.eql(u8, tok.pre, "gpt2") or isFalconCtx(ctx)) return gpt2Encode(ctx, text, allocator);
     }
     buildSortedVocab(ctx, allocator);
     if (ctx.trie_node_id == null) return error.TrieNotBuilt;
@@ -1432,7 +1433,7 @@ fn emitLlama3(ctx: *c.Context, text: []const u8, offs: []const usize, prev_end: 
     prev_end.* = end;
 }
 
-fn llama3EncodeSegment(ctx: *c.Context, text: []const u8, tokens: *std.array_list.AlignedManaged(i32, null), scratch: std.mem.Allocator, arena: std.mem.Allocator) !void {
+fn llama3EncodeSegment(ctx: *c.Context, text: []const u8, tokens: *std.array_list.AlignedManaged(i32, null), scratch: std.mem.Allocator, arena: std.mem.Allocator, comptime isolate_digits: bool) !void {
     if (text.len == 0) return;
     var cps = std.array_list.AlignedManaged(u32, null).init(scratch);
     defer cps.deinit();
@@ -1479,6 +1480,12 @@ fn llama3EncodeSegment(ctx: *c.Context, text: []const u8, tokens: *std.array_lis
             }
         }
         if (f.number) {
+            if (isolate_digits) {
+                // Falcon/GPT-2 pre-tokenizer isolates each digit (the extra `[0-9]` Split step).
+                pos += 1;
+                try emitLlama3(ctx, text, offs.items, &prev_end, pos, tokens, arena);
+                continue;
+            }
             const ini = pos;
             var ini2 = pos;
             while (pos < n and l3Flags(cps.items, pos).number) {
@@ -1559,7 +1566,7 @@ fn llama3Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator)
             }
         }
         if (best_id != -1) {
-            try llama3EncodeSegment(ctx, text[seg_start..pos], &tokens, scratch.allocator(), arena.allocator());
+            try llama3EncodeSegment(ctx, text[seg_start..pos], &tokens, scratch.allocator(), arena.allocator(), false);
             try tokens.append(best_id);
             pos += best_len;
             seg_start = pos;
@@ -1567,7 +1574,60 @@ fn llama3Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator)
             pos += 1;
         }
     }
-    try llama3EncodeSegment(ctx, text[seg_start..], &tokens, scratch.allocator(), arena.allocator());
+    try llama3EncodeSegment(ctx, text[seg_start..], &tokens, scratch.allocator(), arena.allocator(), false);
+
+    return tokens.toOwnedSlice();
+}
+
+/// True when the active model is Falcon-Perception. Its GGUF tokenizer is a
+/// ByteLevel/GPT-2 BPE, which must use the merge-based encoder below rather than
+/// the greedy longest-match fallback in `bpeEncode` (they disagree on words such
+/// as "bike" -> merge: [b][ike]; greedy: [bi][ke]).
+fn isFalconCtx(ctx: *c.Context) bool {
+    if (ctx.config) |cfg| return cfg.is_falcon_perception;
+    return false;
+}
+
+/// GPT-2/ByteLevel BPE encoder (Falcon-Perception): split on special tokens, then
+/// pre-tokenize each segment with the same word regex as llama3 but with Falcon's
+/// per-digit isolation, and merge via `bpeMergeSegment` (not greedy).
+fn gpt2Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
+    buildSortedVocab(ctx, allocator);
+    if (ctx.trie_node_id == null) return error.TrieNotBuilt;
+    ensureBpeRanks(ctx, allocator);
+
+    var scratch = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer scratch.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+    defer arena.deinit();
+
+    var tokens = std.array_list.AlignedManaged(i32, null).init(allocator);
+    errdefer tokens.deinit();
+
+    const specials = ctx.special_toks orelse &.{};
+    var pos: usize = 0;
+    var seg_start: usize = 0;
+    while (pos < text.len) {
+        var best_id: i32 = -1;
+        var best_len: usize = 0;
+        for (specials) |sp| {
+            const pl = sp.piece.len;
+            if (pl == 0 or pl <= best_len) continue;
+            if (pos + pl <= text.len and std.mem.eql(u8, text[pos..][0..pl], sp.piece)) {
+                best_id = sp.id;
+                best_len = pl;
+            }
+        }
+        if (best_id != -1) {
+            try llama3EncodeSegment(ctx, text[seg_start..pos], &tokens, scratch.allocator(), arena.allocator(), true);
+            try tokens.append(best_id);
+            pos += best_len;
+            seg_start = pos;
+        } else {
+            pos += 1;
+        }
+    }
+    try llama3EncodeSegment(ctx, text[seg_start..], &tokens, scratch.allocator(), arena.allocator(), true);
 
     return tokens.toOwnedSlice();
 }

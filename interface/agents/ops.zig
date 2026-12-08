@@ -4,6 +4,7 @@ const c = @import("constants.zig");
 const dm = @import("dequant.zig");
 const mt = @import("mats.zig");
 const hyper = @import("accelerator.zig");
+const falcon = @import("falcon.zig");
 
 // FIXME fp16 vector FMA exists only on aarch64 (fullfp16) and x86 (AVX512-FP16).
 pub const has_f16_simd = switch (builtin.cpu.arch) {
@@ -820,7 +821,15 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     const arch = gguf.string_meta.get("general.architecture") orelse "llama";
     const is_qwen35 = std.mem.eql(u8, arch, "qwen35");
     const is_lfm3 = std.mem.eql(u8, arch, "lfm3");
+    const is_falcon = std.mem.eql(u8, arch, "falcon_perception");
     const meta_prefix = arch;
+
+    if (is_falcon) {
+        if (on_progress) |cb| cb("Loading Falcon-Perception...");
+        try falcon.setup(ctx, &gguf, allocator);
+        if (on_progress) |cb| cb("Model loaded!");
+        return;
+    }
 
     if (!(is_qwen35 or is_lfm3)) return error.UnsupportedArchitecture;
 

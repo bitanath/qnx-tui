@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Cyclops
+Comment=Falcon Perception camera (open-vocabulary detection)
+Exec=/system/bin/on -d /data/qnxgui/cyclops --unit 2 --query car
+Icon=/data/qnxgui/icons/cyclops_large.png
+Categories=Utilities

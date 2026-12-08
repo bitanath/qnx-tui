@@ -1,0 +1,5 @@
+# Python tooling for qnx-tui (dataset build + Hugging Face push).
+# Install into the local venv only:  ./python/bootstrap.sh
+# Never `pip install` these globally.
+datasets
+huggingface_hub

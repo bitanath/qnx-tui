@@ -147,6 +147,7 @@ pub const Config = struct {
     fast_kernel: bool = true,
     is_qwen35: bool = false,
     is_lfm3: bool = false,
+    is_falcon_perception: bool = false,
     lfm3_is_swa: []const bool = &.{},
     lfm3_swa_window: usize = 0,
     lfm3_rope_base_swa: f64 = 0,

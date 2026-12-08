@@ -1,0 +1,12 @@
+venv/
+.venv/
+*.safetensors
+*.gguf
+
+*.mp4
+*.mov
+*.log
+
+
+.fixtures/
+__pycache__

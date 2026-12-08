@@ -1,4 +1,4 @@
-"""Small sample module — something to `swatcat` on the QNX guest.
+"""Small sample module — something to `xman` on the QNX guest.
 
 It is deliberately plain: comments, docstrings, a couple of functions and a
 class, so the file has some shape to look at in the viewer.

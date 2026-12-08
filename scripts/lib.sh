@@ -44,13 +44,13 @@ guest_alive() { # a couple of retries: QNX sshd can briefly refuse under rapid c
 BUILD="$ROOT/interface/build"
 BIN="$BUILD/bin"
 EXAMPLES="$ROOT/libraries/examples"
-APPS=(swatcat oxtail decide)
+APPS=(xman)
 # Which app(s) to keep on the guest. We keep one tool at a time: anything else
 # already deployed is removed before the push. Override with QNX_APPS.
 # shellcheck disable=SC2206
-DEPLOY_APPS=(${QNX_APPS:-swatcat})
+DEPLOY_APPS=(${QNX_APPS:-xman})
 TEST_BIN="qnx-tui_selftest"
-MODELS=(LFM3-1.7B-Q5_K_M.gguf Qwen3.5-4B-Q5_K_M.gguf GLiDE-0.8B-Q5_K_M.gguf)
+MODELS=(LFM3-1.7B-Q5_K_M.gguf GLiDE-0.8B-Q5_K_M.gguf)
 
 # guest-side name for a locally-built <name>_aarch64le
 deploy_name() {
@@ -90,30 +90,55 @@ ensure_host() {
   fi
 }
 
-# --- patched QEMU -----------------------------------------------------------
-QEMU_BIN="$QNX_ROOT/qemu/bin/qemu-system-aarch64"
+# --- patched GL QEMU (bundled, self-contained) ------------------------------
+# The GHCR artifact carries the GL QEMU + its whole dylib closure (lib/) and the
+# guest images (disk-qemu.zst, ifs-jv-net.bin, qemu-virt.bios) + manifest.sha256.
+QEMU_DIR="$QNX_ROOT/qemu"
+QEMU_BIN="$QEMU_DIR/bin/qemu-system-aarch64"
+QEMU_LIB="$QEMU_DIR/bin/lib"
 QEMU_REGISTRY="${QEMU_REGISTRY:-ghcr.io/bitanath/qemu-system-aarch64}"
 QEMU_VERSION="${QEMU_VERSION:-8.2.2}"
 QEMU_TAG="${QEMU_TAG:-$QEMU_VERSION-isv0}"
 
+# where the GL QEMU finds its bundled dylibs (incl. libepoxy's dlopen of libEGL)
+qemu_env() { printf 'DYLD_LIBRARY_PATH=%s' "$QEMU_LIB"; }
+
+_qemu_ready() {
+  [ -x "$QEMU_BIN" ] && [ -d "$QEMU_LIB" ] \
+    && [ -f "$WORK/disk-qemu" ] && [ -f "$WORK/ifs-jv-net.bin" ] && [ -f "$WORK/qemu-virt.bios" ]
+}
+
 ensure_qemu() {
-  step qemu "patched QEMU"
-  if [ -x "$QEMU_BIN" ] && [ "${FORCE_QEMU:-0}" != 1 ]; then
-    note "present: $QEMU_BIN (set FORCE_QEMU=1 to re-pull)"
+  step qemu "patched GL QEMU (bundled)"
+  if _qemu_ready && [ "${FORCE_QEMU:-0}" != 1 ]; then
+    note "present: $QEMU_BIN (+ $(ls "$QEMU_LIB" | wc -l | tr -d ' ') libs) (FORCE_QEMU=1 to re-pull)"
     return
   fi
-  command -v oras >/dev/null 2>&1 || die "oras required to pull QEMU (brew install oras)"
+  command -v python3 >/dev/null 2>&1 || die "python3 required to pull QEMU"
   local start=$SECONDS
-  note "pull $QEMU_REGISTRY:$QEMU_TAG (this can take a moment)"
-  [ -n "${GHCR_TOKEN:-}" ] && printf '%s' "$GHCR_TOKEN" | \
-    oras login ghcr.io -u "${GHCR_USER:-bitanath}" --password-stdin
-  local stage; stage="$(mktemp -d)"
-  oras pull "$QEMU_REGISTRY:$QEMU_TAG" -o "$stage"
-  ( cd "$stage" && shasum -a 256 -c qemu-system-aarch64.sha256 )
-  mkdir -p "$(dirname "$QEMU_BIN")"
+  note "pull $QEMU_REGISTRY:$QEMU_TAG (multi-GB; this can take a while)"
+  local stage="$QNX_ROOT/cache/qemu-bundle"
+  mkdir -p "$stage"
+  python3 "$ROOT/scripts/pull-qemu-bundle.py" "$QEMU_REGISTRY:$QEMU_TAG" "$stage" || {
+    die "resumable QEMU bundle pull failed; partial verified ranges are retained at $stage — rerun to resume"
+  }
+  ( cd "$stage" && shasum -a 256 -c manifest.sha256 )
+  # QEMU binary + bundled dylibs (@loader_path/lib)
+  mkdir -p "$QEMU_DIR/bin"
   install -m 0755 "$stage/qemu-system-aarch64" "$QEMU_BIN"
+  rm -rf "$QEMU_LIB"; mkdir -p "$QEMU_LIB"
+  cp -f "$stage"/lib/*.dylib "$QEMU_LIB"/
+  # guest images
+  mkdir -p "$WORK"
+  install -m 0644 "$stage/ifs-jv-net.bin" "$WORK/ifs-jv-net.bin"
+  install -m 0644 "$stage/qemu-virt.bios" "$WORK/qemu-virt.bios"
+  if [ ! -f "$WORK/disk-qemu" ]; then
+    note "expanding disk-qemu (~16 GiB) ..."
+    cat "$stage"/disk-qemu.zst.part* > "$stage/disk-qemu.zst"
+    zstd -d -f "$stage/disk-qemu.zst" -o "$WORK/disk-qemu"
+  fi
   rm -rf "$stage"
-  note "installed $QEMU_BIN ($((SECONDS - start))s)"
+  note "installed $QEMU_BIN + $(ls "$QEMU_LIB" | wc -l | tr -d ' ') libs ($((SECONDS - start))s)"
 }
 
 # --- guest boot -------------------------------------------------------------
@@ -198,7 +223,12 @@ deploy_all() {
   step deploy "apps -> $QNX_HOST:$DEPLOY_DIR"
   guest_quiet "mkdir -p '$DEPLOY_DIR'" >/dev/null 2>&1 \
     || die "cannot create $DEPLOY_DIR on the guest"
-  local a b keep=" ${DEPLOY_APPS[*]} ${TEST_BIN} "
+  # Drop tools from earlier layouts so the guest never keeps a renamed/removed app.
+  local a b
+  for a in swatcat oxtail decide; do
+    guest_quiet "rm -f '$DEPLOY_DIR/$a' '$DEPLOY_DIR/.$a.stamp'" >/dev/null 2>&1 || true
+  done
+  local keep=" ${DEPLOY_APPS[*]} ${TEST_BIN} "
   # One tool at a time: drop any deployed app we're not deploying now, so the
   # guest never accumulates stale (multi-GB) tools.
   for a in "${APPS[@]}"; do

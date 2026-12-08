@@ -13,17 +13,39 @@ Use plain HTML with our own Zig DSL to build a declarative User Interface to use
 
 Samples
 --------
-We build several interactive applications to demonstrate our framework on QEMU running on Macbook Pro.
+We build one interactive application to demonstrate the framework, running on QEMU on a Macbook Pro.
 
-===========  ==================================================  =======
-App          What it is                                           LLM
-===========  ==================================================  =======
-``swatcat``  file viewer (+ ``--doc``, ``--tui``)                  Qwen
-``oxtail``   log tailer + action taker (``--csv``)                Qwen
-``decide``   structured decision, JSON request / response         GLiDE
-===========  ==================================================  =======
+============  ========================================================================  ===================
+App           What it is                                                               Model
+============  ========================================================================  ===================
+``xman``      open docs, summarize logs, ask for QNX commands (+ ``--tui``)             LFM3
+``cyclops``   Falcon Perception camera GUI: open-vocab detection + agentic actions     Falcon-Perception
+============  ========================================================================  ===================
+
+``xman`` and ``cyclops`` do not overlap. ``xman`` is the terminal app for documents,
+logs and QNX commands; ``cyclops`` is the graphical camera app.
 
 ``qnx-tui`` itself is just a smoke test: it loads the baked model, runs one generation and exits. Each app showcases its own functionality.
+
+cyclops — camera perception
+---------------------------
+
+``cyclops`` runs `tiiuae/Falcon-Perception-0.6B
+<https://huggingface.co/tiiuae/Falcon-Perception>`_ (**detection only** — the semantic
+segmentation head is removed) as a quantized **Q5_K_M** GGUF on the framework's custom
+inference library (SIMD + threads), in a QNX Screen window on the desktop (VNC).
+
+It is a **camera** pipeline, not a video pipeline: frames arrive through the QNX Sensor
+Framework / Camera Library. Real cameras are unit types in the sensor config
+(``external_camera`` / USB UVC); the demo uses a **virtual camera** — a ``file_camera``
+sensor unit playing a **640x360 @ 24fps raw ``argb`` MOV** (generated with ffmpeg), so no
+on-target codec is needed.
+
+Because inference (~1 fps) is slower than the camera (24 fps), detection runs on one
+frame at a time while the last boxes are extrapolated across every displayed frame:
+smooth 24 fps video with boxes refreshing about once per second. Detections feed a
+natural-language agentic pipeline that takes actions. ``cyclops`` is launched from the
+desktop home screen's video icon.
 
 Run
 ---
@@ -38,44 +60,43 @@ Inside that shell the apps are on `PATH`, and the example files are in `./exampl
 
 .. code-block:: sh
 
-   swatcat examples/hello.py               # cat with syntax colours + paging (↑↓ ←→ q)
-   swatcat examples/planets.csv            # CSV/TSV rendered as an aligned table
-   swatcat examples/sample.docx            # documents -> readable text (see below)
-   swatcat --summary examples/sample.pdf   # extract + summarise a document (LLM)
-   swatcat --summary examples/hello.py     # summarise a document (LLM)
-   swatcat --line-number --header FILE     # optional gutter + file/lang header
-   swatcat --doc NOTES.md                  # render markdown (headings, tables, code)
-   swatcat --tui                           # interaction harness (keys + clicks)
+   xman examples/hello.py                  # open with syntax colours + paging (↑↓ ←→ q)
+   xman examples/planets.csv               # CSV/TSV rendered as an aligned table
+   xman examples/sample.docx               # documents -> readable text (see below)
+   xman --summary examples/sample.pdf      # extract + summarise a document (LLM)
+   xman --line-number --header FILE        # optional gutter + file/lang header
+   xman --doc NOTES.md                     # render markdown (headings, tables, code)
+   xman --ask "list the top processes by cpu"    # info + a QNX command (LLM)
+   xman --ask "..." --run                  # ...validate and run it after a y/N confirm
+   xman --tui                              # interaction harness (keys + clicks)
 
-   oxtail --slog2                          # live QNX slog2 records
-   oxtail --follow /tmp/log                # tail a file live
-   printf 'log line\n' | oxtail            # tail a pipe
-   oxtail -- ps -A                         # tail a command
-
-   echo '{"state":"…","questions":{"q":{"type":"choice","criteria":{…}}}}' \
-     | decide                               # decide: JSON in -> JSON probs
+   tail -f check.log | xman                # live-summarise logs, one line every 10
+   xman --tail 20 < check.log              # the same, every 20 lines
+   xman --tail check.log --action "Notify on error"   # watch a file and act on it
+   xman --slog2 10                         # live-summarise slog2info, one line / 10
+   slog2info -w -S | xman                  # equivalently, via a pipe
 
    # Input: a file, `-` (stdin), `-- CMD ...`, or a pipe. Output: an ANSI frame on a terminal.
 
 Documents
 ---------
 
-``swatcat`` reads document containers and shows their text (read-only):
+``xman`` reads document containers and shows their text (read-only):
 ``.docx .pptx .xlsx .odt .epub .pdf .rtf``. Add ``--summary`` for a plain-language
 summary. Examples: ``examples/sample.docx`` .. ``examples/sample.pdf``.
-(Legacy ``.doc``/``.ppt``/``.xls`` and scanned PDFs fall back to a resource summary.)
+(Legacy ``.doc``/``.ppt``/``.xls`` and scanned PDFs fall back to plain text.)
 
 Build
 -----
 
 .. code-block:: sh
 
-   ./scripts/download.sh                    # fetch all GGUFs first
-   ./scripts/build.sh                       # compile qnx-tui (LFM) + oxtail (Qwen) + swatcat (Qwen) + decide (GLiDE)
-   ./scripts/build.sh --app oxtail          # just one app
-   ./scripts/build.sh --model LFM|Qwen      # the smoke test's baked model (default LFM)
+   ./scripts/download.sh                    # fetch the GGUFs first (LFM3-1.7B, GLiDE)
+   ./scripts/build.sh                       # compile qnx-tui (LFM) + xman (LFM3-1.7B)
+   ./scripts/build.sh --app xman            # just the app
+   ./scripts/build.sh --model LFM|GLiDE     # the smoke test's baked model (default LFM)
 
-Each binary is statically linked and runs exclusively for QNX by design. An app's model is fixed (``swatcat``=Qwen, ``oxtail``=Qwen). Deploy keeps one tool on the guest (``QNX_APPS``, default ``swatcat``); others are removed.
+Each binary is statically linked and runs exclusively for QNX by design. ``xman``'s model is LFM3-1.7B. Deploy keeps ``xman`` on the guest (``QNX_APPS``, default ``xman``).
 
 Views
 -----
@@ -116,6 +137,13 @@ else.
 
    ./scripts/qemu.sh             # rebuild the patched QEMU (QEMU_STATIC=1: no Homebrew at runtime)
    ./scripts/qemu.sh --publish   # push it to GHCR
+
+Attribution
+-----------
+
+``xman`` runs ``LiquidAI/LFM3-1.7B`` (LFM Open License v1.0). The optional
+fine-tuning dataset is derived from the QNX SDP 8.0 Utilities Reference, which is
+© BlackBerry Limited; see ``python/dataset/`` for how it is built and attributed.
 
 License
 -------

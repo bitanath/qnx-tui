@@ -5,6 +5,7 @@ const build_opts = @import("build_opts");
 const tfm = @import("tfm.zig");
 const mats = @import("mats.zig");
 const genny = @import("genny.zig");
+const falcon = @import("falcon.zig");
 const c = @import("constants.zig");
 const dec = @import("decisions.zig");
 // const hyper = @import("accelerator.zig");
@@ -527,4 +528,35 @@ pub export fn stream_generation_nanoseconds(handle: ?*Session) u64 {
 
 pub export fn stream_hit_length_limit(handle: ?*Session) bool {
     return stream.hitLengthLimit(handle);
+}
+
+//MARK: - cyclops (Falcon-Perception camera detection)
+
+pub const Box = falcon.Box;
+
+pub export fn cyclops_is_model(handle: ?*Model) bool {
+    const model = handle orelse return false;
+    return falcon.isFalcon(&model.ctx);
+}
+
+pub export fn cyclops_detect(
+    handle: ?*Model,
+    rgb: [*]const u8,
+    width: usize,
+    height: usize,
+    query: [*:0]const u8,
+    out: [*]falcon.Box,
+    capacity: usize,
+    max_new: usize,
+) isize {
+    const model = handle orelse return -1;
+    if (capacity == 0) return 0;
+    var scratch = std.heap.ArenaAllocator.init(c.heap);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const q = std.mem.sliceTo(query, 0);
+    const text = std.fmt.allocPrint(a, "Segment these expressions in the image:<|start_of_query|>{s}<|REF_SEG|>", .{q}) catch return -2;
+    const ids = genny.encodeText(&model.ctx, text, a) catch return -3;
+    const n = falcon.detect(&model.ctx, rgb[0 .. width * height * 3], width, height, ids, out[0..capacity], capacity, max_new) catch return -4;
+    return @intCast(n);
 }

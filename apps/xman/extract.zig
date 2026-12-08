@@ -14,10 +14,10 @@ pub fn kindName(k: Kind) []const u8 {
         .pdf => "pdf",
         .rtf => "rtf",
     };
-}
+} //FIXME this is all we support for now and will ever support forever perhaps
 
 const inflate_cap: usize = 64 << 20;
-const text_cap: usize = 16 << 20;   
+const text_cap: usize = 16 << 20;
 
 //FIXME Recognise a container by magic bytes. Cheap; no allocation.
 pub fn sniff(b: []const u8) ?Kind {
@@ -31,7 +31,6 @@ fn isZip(b: []const u8) bool {
     return b.len >= 4 and b[0] == 'P' and b[1] == 'K' and
         ((b[2] == 3 and b[3] == 4) or (b[2] == 5 and b[3] == 6) or (b[2] == 1 and b[3] == 2));
 }
-
 
 const ZipEntry = struct {
     name: []const u8,
@@ -138,7 +137,6 @@ fn sniffZip(b: []const u8) ?Kind {
     return null;
 }
 
-
 pub fn extract(arena: std.mem.Allocator, b: []const u8, kind: Kind) ![]const u8 {
     kits.dbg("extract: {s} ({d} bytes)\n", .{ kindName(kind), b.len });
     return switch (kind) {
@@ -151,7 +149,6 @@ pub fn extract(arena: std.mem.Allocator, b: []const u8, kind: Kind) ![]const u8 
         .epub => zippedGlob(arena, b, "", ".xhtml", false),
     };
 }
-
 
 fn zippedText(arena: std.mem.Allocator, b: []const u8, names: []const []const u8) ![]const u8 {
     const entries = try zipEntries(arena, b);
@@ -213,7 +210,6 @@ fn xlsxText(arena: std.mem.Allocator, b: []const u8) ![]const u8 {
     }
     return finish(arena, out.items);
 }
-
 
 fn localName(tag: []const u8) []const u8 {
     //FIXME: - drop a trailing "/", attributes, and any namespace prefix
@@ -316,8 +312,7 @@ fn finish(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
         if (out.items.len > text_cap) break;
         if (c == '\n') {
             try flush(arena, &out, &line, &nl);
-        } else if (c == '\r') {
-        } else {
+        } else if (c == '\r') {} else {
             try line.append(arena, c);
         }
     }
@@ -339,7 +334,7 @@ fn pdfText(arena: std.mem.Allocator, b: []const u8) ![]const u8 {
         var data = b[data_start..e];
         if (data.len != 0 and data[data.len - 1] == '\n') data = data[0 .. data.len - 1];
         if (data.len != 0 and data[data.len - 1] == '\r') data = data[0 .. data.len - 1];
-        
+
         const dec: []const u8 = inflate(arena, data, .zlib) catch data; //HACK: - Most  streams are FlateDecode (zlib). If decodes, use else treat bytes as plain content
         try pdfContentText(arena, dec, &out);
         i = e + 9;
@@ -472,13 +467,13 @@ fn hexVal(c: u8) ?u8 {
 }
 
 const rtf_dests = [_][]const u8{
-    "fonttbl",  "colortbl",   "stylesheet",     "info",     "pict",
-    "object",   "header",     "footer",         "headerl",  "headerr",
-    "footerl",  "footerr",    "footnote",       "field",    "filetbl",
-    "revtbl",   "listtable",  "listoverridetable", "xmlnstbl", "generator",
-    "creatim",  "revtim",     "printim",        "comment",  "nonshppict",
-    "themedata", "colorschememapping", "latentstyles", "datastore", "pgptbl",
-};
+    "fonttbl",   "colortbl",           "stylesheet",        "info",      "pict",
+    "object",    "header",             "footer",            "headerl",   "headerr",
+    "footerl",   "footerr",            "footnote",          "field",     "filetbl",
+    "revtbl",    "listtable",          "listoverridetable", "xmlnstbl",  "generator",
+    "creatim",   "revtim",             "printim",           "comment",   "nonshppict",
+    "themedata", "colorschememapping", "latentstyles",      "datastore", "pgptbl",
+}; //TODO - AI generated list of RTF supported formats
 
 fn isRtfDest(b: []const u8, i: usize) bool {
     if (i >= b.len or b[i] != '\\') return false;
