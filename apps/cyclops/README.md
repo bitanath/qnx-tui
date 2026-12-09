@@ -54,7 +54,14 @@ virtual camera (file_camera MOV) ────┘                                
   per-frame **template-match tracker** keeps each box on its object: predict with
   velocity, best-SAD search in a 1/4-res grayscale frame (wide window on the first frame
   after a lock, tight once locked), EMA-smooth. Templates come from the anchor frame (the
-  one the detector ran on).
+  one the detector ran on). **Every** detected box gets its own independent track — with
+  `det n=23` all 23 are matched and drawn each frame — up to **`TRK_MAX = 64`**
+  concurrent (`g_patch` is `64 × 40×40`). A box smaller than 4 px at the tracker scale
+  (≈16 px, `w < ~0.025` normalized) is too small to match reliably and is skipped. The
+  set is **re-seeded on every detection** (fresh templates from the new anchor frame), so
+  there is no cross-detection identity or drift. Cost scales with the count: ~0.6 ms/frame
+  for ~23 tracks once locked, ~4 ms/frame during the mid window, and one wider re-acquire
+  frame right after each lock.
 - **Clearing:** typing `clear` / `remove boxes` / `clear tracking` (or any instruction the
   LFM maps to `action: "clear"`) stops detection and drops the boxes.
 
