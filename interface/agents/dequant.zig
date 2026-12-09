@@ -1202,7 +1202,7 @@ pub fn vecDotF32(ctx: *c.Context, x: []const f32, src_offset: usize, n: usize) f
 
 //MARK: - Reference implementations ended, now to do vector SIMD instead
 
-fn vectorF16(gguf: []const u8, off: usize) @Vector(8, f32) {
+pub fn vectorF16(gguf: []const u8, off: usize) @Vector(8, f32) {
     return .{
         fp16Table[gguf[off] | (@as(u16, gguf[off + 1]) << 8)],
         fp16Table[gguf[off + 2] | (@as(u16, gguf[off + 3]) << 8)],

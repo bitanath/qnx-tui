@@ -30,22 +30,25 @@ logs and QNX commands; ``cyclops`` is the graphical camera app.
 cyclops — camera perception
 ---------------------------
 
-``cyclops`` runs `tiiuae/Falcon-Perception-0.6B
+``cyclops`` is a **generic** open-vocabulary camera app: type a freeform instruction in
+the window (e.g. *"Alert me when you spot a bike"*, *"highlight all cars"*,
+*"highlight the red bike"*). A baked **LFM3-1.7B-Q5_K_M** parses it into an action
+(alert / highlight) plus the object phrase; `tiiuae/Falcon-Perception-0.6B
 <https://huggingface.co/tiiuae/Falcon-Perception>`_ (**detection only** — the semantic
-segmentation head is removed) as a quantized **Q5_K_M** GGUF on the framework's custom
-inference library (SIMD + threads), in a QNX Screen window on the desktop (VNC).
+segmentation head is removed) as an **F16** GGUF detects that phrase on the
+live frames. Boxes are drawn for *highlight*, and *alert* writes a line to **slog2**.
+Both models are baked into the one executable on the framework's custom inference
+library (SIMD + threads), in a QNX Screen window on the desktop (VNC).
 
 It is a **camera** pipeline, not a video pipeline: frames arrive through the QNX Sensor
 Framework / Camera Library. Real cameras are unit types in the sensor config
 (``external_camera`` / USB UVC); the demo uses a **virtual camera** — a ``file_camera``
-sensor unit playing a **640x360 @ 24fps raw ``argb`` MOV** (generated with ffmpeg), so no
-on-target codec is needed.
+sensor unit playing a **640x360 @ 24fps raw ``argb`` MOV** (built with
+``apps/cyclops/vcam.sh``), so no on-target codec is needed.
 
-Because inference (~1 fps) is slower than the camera (24 fps), detection runs on one
-frame at a time while the last boxes are extrapolated across every displayed frame:
-smooth 24 fps video with boxes refreshing about once per second. Detections feed a
-natural-language agentic pipeline that takes actions. ``cyclops`` is launched from the
-desktop home screen's video icon.
+Because inference is slower than the camera (24 fps), detection runs on one frame at a
+time while the last boxes are held across the intervening frames. ``cyclops`` is launched
+from the desktop home screen's single Cyclops icon.
 
 Run
 ---

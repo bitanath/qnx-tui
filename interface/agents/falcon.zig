@@ -76,7 +76,6 @@ const State = struct {
     q: []f32 = &.{},
     att_out: []f32 = &.{},
     proj: []f32 = &.{},
-    gate: []f32 = &.{},
     logits: []f32 = &.{},
     coord_logits: []f32 = &.{},
     scores: []f32 = &.{},
@@ -374,7 +373,12 @@ const AttnJob = struct {
                     const p = f.s.scores[qt * total + kv] * inv;
                     if (p == 0.0) continue;
                     const vseg = layer_v[kv * kvdim + hh * hd ..][0..hd];
-                    for (0..hd) |i| oseg[i] += p * vseg[i];
+                    const pv: V8 = @splat(p);
+                    var i: usize = 0;
+                    while (i + 8 <= hd) : (i += 8) {
+                        oseg[i..][0..8].* = @mulAdd(V8, pv, vseg[i..][0..8].*, oseg[i..][0..8].*);
+                    }
+                    while (i < hd) : (i += 1) oseg[i] += p * vseg[i];
                 }
                 const sink = f.cur_sinks[hh];
                 const ss = 1.0 / (1.0 + @exp(-(lse - sink)));
@@ -453,7 +457,7 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             @memcpy(xr, hh);
             rmsNormNW(xr, dim, eps);
         }
-        for (0..L) |t| matmulQuanted(ctx, f.s.qkv[t * qkv_dim ..][0..qkv_dim], f.s.xr[t * dim ..][0..dim], f.w.layers[layer].wqkv);
+        matmulQuantedBatch(ctx, f.s.qkv, qkv_dim, f.s.xr, dim, L, f.w.layers[layer].wqkv);
 
         const layer_k = f.s.kcache[layer * f.s.cap * kvdim ..];
         const layer_v = f.s.vcache[layer * f.s.cap * kvdim ..];
@@ -504,7 +508,7 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
         hyper.init(ctx.n_threads);
         if (!hyper.run(AttnJob, L, AttnJob.work, &job)) AttnJob.work(&job, 0, 0, L);
 
-        for (0..L) |t| matmulQuanted(ctx, f.s.proj[t * dim ..][0..dim], f.s.att_out[t * qdim ..][0..qdim], f.w.layers[layer].wo);
+        matmulQuantedBatch(ctx, f.s.proj, dim, f.s.att_out, qdim, L, f.w.layers[layer].wo);
         for (0..L) |t| {
             const a = f.s.h[t * dim ..][0..dim];
             const b = f.s.proj[t * dim ..][0..dim];
@@ -517,18 +521,23 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             @memcpy(xr, hh);
             rmsNormNW(xr, dim, eps);
         }
+        // Batched: dequantize each w13 row once for all tokens; the SwiGLU gate is
+        // computed in place in the first ffn lanes of each token's w13 output, then
+        // w2 consumes that (att_out is free here, so it holds the w2 output).
+        matmulQuantedBatch(ctx, f.s.proj, 2 * ffn, f.s.xr, dim, L, f.w.layers[layer].w13);
         for (0..L) |t| {
             const p2 = f.s.proj[t * (2 * ffn) ..][0 .. 2 * ffn];
-            matmulQuanted(ctx, p2, f.s.xr[t * dim ..][0..dim], f.w.layers[layer].w13);
             for (0..ffn) |i| {
                 const g = p2[2 * i];
                 const u = p2[2 * i + 1];
                 const r = if (g > 0) g else 0.0;
-                f.s.gate[i] = r * r * u;
+                p2[i] = r * r * u;
             }
-            matmulQuanted(ctx, f.s.proj[t * dim ..][0..dim], f.s.gate[0..ffn], f.w.layers[layer].w2);
+        }
+        matmulQuantedBatch(ctx, f.s.att_out, dim, f.s.proj, 2 * ffn, L, f.w.layers[layer].w2);
+        for (0..L) |t| {
             const a = f.s.h[t * dim ..][0..dim];
-            const b = f.s.proj[t * dim ..][0..dim];
+            const b = f.s.att_out[t * dim ..][0..dim];
             for (0..dim) |i| a[i] += b[i];
         }
     }
@@ -544,6 +553,10 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
 
 fn matmulQuanted(ctx: *c.Context, out: []f32, x: []const f32, qt: c.QuantizedTensor) void {
     mt.matmulQuantized(ctx, out, x, qt);
+}
+
+fn matmulQuantedBatch(ctx: *c.Context, out: []f32, out_stride: usize, x: []const f32, x_stride: usize, n_tokens: usize, qt: c.QuantizedTensor) void {
+    mt.matmulQuantizedBatch(ctx, out, out_stride, x, x_stride, n_tokens, qt);
 }
 
 fn injectFourier(ctx: *c.Context, f: *F, tokens: []const i32, vals: []const f32, tok_id: i32, comptime which: enum { coord, size }) void {
@@ -781,7 +794,6 @@ pub fn setup(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Allocato
     s.q = try allocator.alloc(f32, cap * qdim);
     s.att_out = try allocator.alloc(f32, cap * qdim);
     s.proj = try allocator.alloc(f32, cap * (2 * cfg.ffn_dim));
-    s.gate = try allocator.alloc(f32, cfg.ffn_dim);
     s.logits = try allocator.alloc(f32, @max(cfg.vocab, @max(cfg.coord_out_dim, cfg.coord_dec_dim)));
     s.coord_logits = try allocator.alloc(f32, @max(cfg.coord_dec_dim, cfg.size_dec_dim));
     s.scores = try allocator.alloc(f32, cap * cap);
@@ -868,7 +880,6 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     forward(f, ctx, tokens, true, null, null, pre, pos_t, pos_hw, true);
     f.cur_pos_t = pos_t[L - 1];
     f.last_tok = @intCast(argmax(f.s.logits[0..cfg.vocab]));
-    std.debug.print("Gpre {d}\n", .{f.last_tok});
 
     var boxes: usize = 0;
     var pending: ?[2]f32 = null;
@@ -876,11 +887,11 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     var n_hist: usize = 0;
     var streak: usize = 0;
     var stopped = false;
+    var ended_eos = false;
     var steps: usize = 0;
 
     while (!stopped and steps < max_new) : (steps += 1) {
         const tok = f.last_tok;
-        std.debug.print("G {d}\n", .{tok});
         const hneg = f.s.h[f.last_h..][0..cfg.dim];
         var cxy: [2]f32 = .{ 0, 0 };
         var shw: [2]f32 = .{ 0, 0 };
@@ -909,6 +920,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
             }
         } else if (tok == cfg.eos_id) {
             stopped = true;
+            ended_eos = true;
         }
         if (stopped) break;
 
@@ -923,5 +935,11 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
         f.last_tok = @intCast(argmax(f.s.logits[0..cfg.vocab]));
         if (f.s.pos >= f.s.cap - 1) break;
     }
+    // A genuine detection ends with the model's end-of-sequence token. The open-vocab
+    // detector running away on a frame where the query is absent ("scan") instead fills
+    // the whole step budget with a dense sweep of near-identical boxes and never emits
+    // eos. Reject that: it produced tens of spurious boxes where the reference sees one
+    // (or none). Legitimate multi-object frames do conclude with eos and are kept.
+    if (!ended_eos) return 0;
     return boxes;
 }

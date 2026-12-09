@@ -1592,9 +1592,14 @@ fn isFalconCtx(ctx: *c.Context) bool {
 /// pre-tokenize each segment with the same word regex as llama3 but with Falcon's
 /// per-digit isolation, and merge via `bpeMergeSegment` (not greedy).
 fn gpt2Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
-    buildSortedVocab(ctx, allocator);
+    // The vocab trie and BPE ranks are cached on the persistent ctx, so build
+    // them with a persistent allocator — NOT the caller's transient scratch,
+    // which is freed after each encode (that left dangling caches and crashed
+    // on the second detection).
+    const persist = ctx.allocator orelse allocator;
+    buildSortedVocab(ctx, persist);
     if (ctx.trie_node_id == null) return error.TrieNotBuilt;
-    ensureBpeRanks(ctx, allocator);
+    ensureBpeRanks(ctx, persist);
 
     var scratch = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer scratch.deinit();

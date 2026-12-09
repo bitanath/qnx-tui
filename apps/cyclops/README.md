@@ -1,42 +1,75 @@
-# cyclops — Falcon Perception camera app (QNX GUI)
+# cyclops — generic open-vocabulary camera app (QNX GUI)
 
-`cyclops` is the graphical sibling of `xman`: a **camera** app that usually runs [Falcon-Perception-0.6B](https://huggingface.co/tiiuae/Falcon-Perception) **detection only** on live camera frames and takes actions.
+`cyclops` is a **generic** camera app for the QNX desktop: you type a freeform
+instruction in the window, it parses the intent, detects the object on the live
+feed, and either highlights it or writes an alert to slog2.
+
+```
+"Alert me when you spot a bike"   -> action=alert,     query="bike"
+"highlight all cars"              -> action=highlight, query="cars"
+"highlight the red bike"          -> action=highlight, query="red bike"
+```
 
 ## Pipeline
 
 ```
-real camera (external_camera / USB UVC) ─┐
-                                          ├─▶ QNX Sensor Framework ─▶ libcam ─▶ cyclops ─▶ Screen window (boxes + prompt)
-virtual camera (file_camera raw MOV) ────┘                                  └─▶ agents/falcon.zig (Q5_K_M GGUF)
+camera (external_camera / USB UVC) ─┐
+                                     ├─▶ QNX Sensor Framework ─▶ libcam ─▶ cyclops
+virtual camera (file_camera MOV) ────┘                                          │
+                                                                                ▼
+   typed instruction ─▶ LFM3-1.7B (parse JSON) ─▶ Falcon-Perception (detect) ─▶ Screen window
+                                                        └─▶ slog2 alert
 ```
 
-- Frames arrive only through the **QNX Camera Library** (`libcam`). Real cameras and the demo's virtual camera are consumed identically — the difference is the sensor-config
-  unit type.
-- The **virtual camera** is a `file_camera` sensor unit playing an uncompressed `640x360 @ 24fps` raw `argb` MOV (see `install/sensor_qemu_cyclops.conf`), so no on-target codec is needed.
+- Two models run in one process, both baked into the binary: **LFM3-1.7B-Q5_K_M**
+  parses the instruction into `{action, query, message}`; **Falcon-Perception-0.6B-F16**
+  detects `query` (open vocabulary). A second blob can be overridden at runtime with
+  `$QNX_AGENT_MODEL_LFM` / `$QNX_AGENT_MODEL_FALCON`.
+- Why 0.6B (not 300M): measured against the reference, 0.6B matches on every query while
+  300M degenerates on multi-object queries. Why **F16** (not Q5_K_M/Q8_0): on knife-edge
+  frames the Q5/Q8 weight quantization is just coarse enough to flip a near-tie into a
+  runaway "scan" (tens of spurious boxes where the reference sees one); F16 matches the
+  torch reference exactly. The engine's batched GEMM makes F16 fast despite its size.
+- **Runaway-scan guard:** when the queried object is absent, Falcon-Perception can enter a
+  degenerate "scan" — a dense sweep of near-identical boxes filling the whole step budget
+  (the reference model does this too). Genuine detections end with the model's end-of-
+  sequence token; a scan never does, so `detect` drops a decode that did not conclude
+  with eos. This keeps real single- and multi-object results while removing the spurious
+  tens-of-boxes output.
 
-## Decoupled inference
+## UI
 
-Inference (~1 fps at 640x360 on a decent system) is slower than the camera (24 fps), so detection runs on one frame at a time (`--infer-every N`) and the last boxes are held across the intervening frames — smooth 24 fps video with boxes refreshing about once per second.
+QNX Screen has no widget toolkit, so cyclops draws its own: an input line at the
+bottom (`>` prompt) and a status bar showing the active action + query. Keys come
+from the Screen keyboard event queue (`SCREEN_EVENT_KEYBOARD`); text is drawn with an
+embedded 8×8 bitmap font. Enter submits, Backspace edits, Esc clears.
+
+## Virtual camera (demo)
+
+The demo plays a video as a `file_camera` sensor unit. Build the uncompressed MOV
+(raw argb, no on-target codec) and deploy it to the camera roll:
+
+```bash
+./apps/cyclops/vcam.sh python/cars_and_bike_video.mp4 python/vcam.mov
+```
 
 ## Build & run
 
 ```bash
-# 1. GGUF (local, no download): ./python/venv/bin/python python/convert_falcon_gguf.py
-# 2. build
-./scripts/build.sh --app cyclops            # links with -lcam -lscreen, bakes the GGUF
-# 3. deploy + home-screen icon (guest desktop must be up)
-./apps/cyclops/install/install.sh
-# 4. click the Cyclops video icon in the VNC desktop, or:
+./scripts/build.sh --app cyclops          # bakes LFM + Falcon F16
+./scripts/desktop.sh                      # boot the GL desktop (VNC)
+./apps/cyclops/install/install.sh         # deploy binary + MOV + sensor conf + icon
+# click the Cyclops icon in VNC, or:
 ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1
-/data/qnxgui/cyclops --unit 2 --query car
+/data/qnxgui/cyclops --unit 2             # then type an instruction
 ```
 
-## Status / validation needed on device
+`install.sh` starts the sensor service as
+`sensor -U 521:521 -r /data/share/sensor -c /data/qnxgui/sensor_cyclops.conf`
+(after Screen; `resarb` first for file cameras). `--instruction "…"` seeds the input
+line for headless testing.
 
-- `-lcam` must resolve from the container's SDP; `libcam.so` ships in the desktop SDP.
-  If the link fails, add the desktop lib path.
-- The `sensor` service startup with the custom conf is platform-specific (see
-  `install/install.sh`).
-- `camera_open` unit numbers: the virtual `file_camera` is unit 2 in the QEMU conf;
-  USB cameras are unit 5 per the QNX workshop.
-- Parity: `python/falcon_run.py` is the reference; `python/fixtures/` holds the frames.
+## Parity
+
+`python/falcon_run.py` is the reference; `python/fixtures/` holds the engine-vs-reference
+comparisons (solid=ref, dashed=engine) for bike and car, 0.6B and 300M.

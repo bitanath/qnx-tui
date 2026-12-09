@@ -164,6 +164,132 @@ pub fn matmulByteLocal(out: []f32, x: []const f32, local_u8: []const u8, local_i
     matmulByteRange(out, x, local_u8, local_i8, 0, rows, cols, row_size);
 }
 
+/// Dequantize one quantized row to f32 into `dst[0..cols]`. `base` is the raw GGUF
+/// tensor bytes from the tensor's data offset; `row_off` is the byte offset of the row.
+const RowDeqFn = *const fn (dst: []f32, base: []const u8, row_off: usize, cols: usize) void;
+
+fn deqByteRowF32(dst: []f32, base: []const u8, row_off: usize, cols: usize) void {
+    const nb = cols >> 5;
+    var bo = row_off;
+    var dj: usize = 0;
+    for (0..nb) |_| {
+        const d: f32 = fp16ToFp32(base[bo] | (@as(u16, base[bo + 1]) << 8));
+        const dv: @Vector(8, f32) = @splat(d);
+        inline for (0..4) |b| {
+            const j = b * 8;
+            const q: @Vector(8, i8) = @bitCast(@as([8]u8, base[bo + 2 + j ..][0..8].*));
+            const qf: @Vector(8, f32) = @floatFromInt(@as(@Vector(8, i32), @intCast(q)));
+            dst[dj + j ..][0..8].* = @as([8]f32, qf * dv);
+        }
+        bo += 34;
+        dj += 32;
+    }
+}
+
+fn deqF16RowF32(dst: []f32, base: []const u8, row_off: usize, cols: usize) void {
+    var j: usize = 0;
+    while (j + 8 <= cols) : (j += 8) {
+        dst[j..][0..8].* = @as([8]f32, dequant.vectorF16(base, row_off + j * 2));
+    }
+    while (j < cols) : (j += 1) {
+        dst[j] = fp16ToFp32(base[row_off + j * 2] | (@as(u16, base[row_off + j * 2 + 1]) << 8));
+    }
+}
+
+/// Plain f32 dot of two vectors (cols is a multiple of 16 here).
+inline fn dotF32(a: []const f32, b: []const f32, n: usize) f32 {
+    var acc0: @Vector(8, f32) = @splat(0.0);
+    var acc1: @Vector(8, f32) = @splat(0.0);
+    var i: usize = 0;
+    while (i + 16 <= n) : (i += 16) {
+        const a0: @Vector(8, f32) = @as(*const [8]f32, @ptrCast(&a[i])).*;
+        const b0: @Vector(8, f32) = @as(*const [8]f32, @ptrCast(&b[i])).*;
+        const a1: @Vector(8, f32) = @as(*const [8]f32, @ptrCast(&a[i + 8])).*;
+        const b1: @Vector(8, f32) = @as(*const [8]f32, @ptrCast(&b[i + 8])).*;
+        acc0 = @mulAdd(@Vector(8, f32), a0, b0, acc0);
+        acc1 = @mulAdd(@Vector(8, f32), a1, b1, acc1);
+    }
+    while (i + 8 <= n) : (i += 8) {
+        const a0: @Vector(8, f32) = @as(*const [8]f32, @ptrCast(&a[i])).*;
+        const b0: @Vector(8, f32) = @as(*const [8]f32, @ptrCast(&b[i])).*;
+        acc0 = @mulAdd(@Vector(8, f32), a0, b0, acc0);
+    }
+    var sum: f32 = @reduce(.Add, acc0 + acc1);
+    while (i < n) : (i += 1) sum += a[i] * b[i];
+    return sum;
+}
+
+/// Batched matmul with f32 activations. Each weight row is dequantized to f32 exactly
+/// once and reused for all `n_tokens` activations (a true GEMM), instead of the
+/// per-token path which reconverts every weight on each token. That conversion was the
+/// real prefill bottleneck (the matmuls were ~79% of the frame and were dominated by
+/// weight->f32 widening, not FMA). Staying in f32 keeps the activations un-quantized,
+/// so results match the reference (unlike the int8-activation kernel).
+fn BatchF32Task(comptime deq: RowDeqFn) type {
+    return struct {
+        out: []f32,
+        out_stride: usize,
+        x: []const f32,
+        x_stride: usize,
+        n_tokens: usize,
+        base: []const u8,
+        cols: usize,
+        row_size: usize,
+        scratch: []f32,
+
+        fn work(t: *@This(), worker: usize, start: usize, end: usize) void {
+            const cols = t.cols;
+            const scr = t.scratch[worker * 4 * cols ..][0 .. 4 * cols];
+            var row = start;
+            while (row < end) : (row += 4) {
+                const rb = @min(@as(usize, 4), end - row);
+                var r: usize = 0;
+                while (r < rb) : (r += 1) {
+                    deq(scr[r * cols ..][0..cols], t.base, (row + r) * t.row_size, cols);
+                }
+                for (0..t.n_tokens) |ti| {
+                    const xr = t.x[ti * t.x_stride ..][0..cols];
+                    const orow = t.out[ti * t.out_stride + row ..];
+                    r = 0;
+                    while (r < rb) : (r += 1) {
+                        orow[r] = dotF32(scr[r * cols ..][0..cols], xr, cols);
+                    }
+                }
+            }
+        }
+    };
+}
+
+fn batchF32(comptime deq: RowDeqFn, ctx: *c.Context, out: []f32, out_stride: usize, x: []const f32, x_stride: usize, n_tokens: usize, qw: c.QuantizedTensor) bool {
+    const ggu = ctx.gguf_uint8 orelse return false;
+    const T = BatchF32Task(deq);
+    const cols = qw.cols;
+    const scratch = hyper.workerScratch(cols) orelse return false;
+    var task = T{ .out = out, .out_stride = out_stride, .x = x, .x_stride = x_stride, .n_tokens = n_tokens, .base = ggu[qw.data_offset..], .cols = cols, .row_size = qw.row_size, .scratch = scratch };
+    hyper.init(ctx.n_threads);
+    if (hyper.run(T, qw.rows, T.work, &task)) return true;
+    T.work(&task, 0, 0, qw.rows);
+    return true;
+}
+
+/// C[t, :] = x[t, :] @ W^T for all t in 0..n_tokens, with `out`/`x` given as strided
+/// bases (`out[t*out_stride]`, `x[t*x_stride]`). Runs the batched f32 GEMM for Q8/F16
+/// weights; falls back to the per-token path for anything else or a single token.
+pub fn matmulQuantizedBatch(ctx: *c.Context, out: []f32, out_stride: usize, x: []const f32, x_stride: usize, n_tokens: usize, qw: c.QuantizedTensor) void {
+    if (n_tokens == 0) return;
+    const rows = qw.rows;
+    const cols = qw.cols;
+    if (n_tokens > 1) {
+        const ok = switch (qw.quant_type) {
+            .Byte => batchF32(deqByteRowF32, ctx, out, out_stride, x, x_stride, n_tokens, qw),
+            .F16 => batchF32(deqF16RowF32, ctx, out, out_stride, x, x_stride, n_tokens, qw),
+            else => false,
+        };
+        if (ok) return;
+    }
+    for (0..n_tokens) |t| matmulQuantized(ctx, out[t * out_stride ..][0..rows], x[t * x_stride ..][0..cols], qw);
+}
+
 const BatchExactQ8Task = struct {
     outs: []const []f32,
     xs: []const []const f32,
@@ -221,6 +347,9 @@ pub fn matmulQuantized(ctx: *c.Context, out: []f32, x: []const f32, qw: c.Quanti
     const base_offset = qw.data_offset;
     const row_size = qw.row_size;
     if (qw.quant_type == .Byte) {
+        // f32 activations: matches the reference. The int8-activation path is ~0.13
+        // logits off and flips knife-edge frames into over-detection; batching
+        // (matmulQuantizedBatch) recovers the speed without that error.
         matmulByteLocal(out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);
     } else if (qw.quant_type == .Word) {
         matmulWordInt(ctx, out, x, qw.local_u8.?, qw.local_i8.?, rows, cols, row_size);

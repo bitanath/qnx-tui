@@ -292,12 +292,26 @@ pub fn free(handle: ?*Session) void {
 
 const QNX_STACK: usize = 32 * 1024 * 1024;
 
-pub fn perfCores() usize {
+// QNX has no <sys/sysctl.h> `sysctlbyname`, which is what Zig's PosixThreadImpl
+// falls back to for an unknown OS — so std.Thread.getCpuCount() errors there and
+// any `catch 4` silently halves the pool on an 8-core target. Ask sysconf instead.
+const _SC_NPROCESSORS_ONLN: c_int = 91; // QNX <confname.h>
+extern "c" fn sysconf(name: c_int) c_long;
+
+fn cpuCount() usize {
+    if (builtin.os.tag == .other) {
+        const rc = sysconf(_SC_NPROCESSORS_ONLN);
+        if (rc > 0) return @intCast(rc);
+    }
     return std.Thread.getCpuCount() catch 4;
 }
 
+pub fn perfCores() usize {
+    return cpuCount();
+}
+
 pub fn allThreads() usize {
-    return std.Thread.getCpuCount() catch 4;
+    return cpuCount();
 }
 
 pub fn defaultThreads() usize {
@@ -527,49 +541,134 @@ comptime {
     std.debug.assert(@sizeOf(Trailer) == 80);
 }
 
-var g_model: ?[]const u8 = null;
-var g_loaded: bool = false;
+// v2 trailer: a small named table so one executable can carry several models
+// (e.g. cyclops bakes an LLM for intent parsing *and* Falcon for detection).
+// Appended by scripts/build.sh's bake_multi; keep this layout in sync with it.
+pub const MAGIC2 = "ELTHBLB2";
+pub const VERSION2: u32 = 2;
+pub const NAME_MAX: usize = 16;
+pub const MAX_MODELS: usize = 4;
 
-pub fn load() ?[]const u8 {
-    if (g_loaded) return g_model;
-    g_loaded = true;
-    g_model = fromEnv() orelse fromHost();
-    return g_model;
+pub const Entry = extern struct {
+    name: [NAME_MAX]u8,
+    offset: u64,
+    length: u64,
+};
+
+pub const Trailer2 = extern struct {
+    magic: [8]u8,
+    version: u32,
+    count: u32,
+    entries: [MAX_MODELS]Entry,
+    before_size: u64,
+    digest: [32]u8,
+};
+
+comptime {
+    std.debug.assert(@sizeOf(Entry) == 32);
+    std.debug.assert(@sizeOf(Trailer2) == 184);
 }
 
-fn fromHost() ?[]const u8 {
-    var path_buf: [4096]u8 = undefined;
-    const path = selfPath(&path_buf) orelse return null;
-    const fd = openReadOnly(path) orelse return null;
-    defer _ = std.c.close(fd);
+var g_cache_name = std.mem.zeroes([MAX_MODELS + 1]?[]const u8);
+var g_cache_blob = std.mem.zeroes([MAX_MODELS + 1]?[]const u8);
+var g_cache_n: usize = 0;
 
-    const size = fileSize(fd) orelse return null;
-    if (size < @sizeOf(Trailer)) return null;
-
-    const candidates = [_]?u64{size - @sizeOf(Trailer)};
-    for (candidates) |maybe_offset| {
-        const offset = maybe_offset orelse continue;
-        if (offset + @sizeOf(Trailer) > size) continue;
-        var trailer: Trailer = undefined;
-        if (!preadExact(fd, std.mem.asBytes(&trailer), offset)) continue;
-        if (!std.mem.eql(u8, &trailer.magic, MAGIC)) continue;
-        if (trailer.version != VERSION) continue;
-        if (trailer.model_length == 0) continue;
-        if (trailer.model_offset + trailer.model_length > size) continue;
-        return mapRegion(fd, trailer.model_offset, trailer.model_length);
+fn cacheGet(name: []const u8) ?[]const u8 {
+    for (g_cache_name[0..g_cache_n], g_cache_blob[0..g_cache_n]) |maybe, blob| {
+        if (maybe) |nn| {
+            if (std.mem.eql(u8, nn, name)) return blob;
+        }
     }
-
     return null;
 }
 
-fn fromEnv() ?[]const u8 {
-    const value = std.c.getenv("QNX_AGENT_MODEL") orelse return null;
+fn cachePut(name: []const u8, blob: ?[]const u8) void {
+    if (g_cache_n >= g_cache_name.len) return;
+    g_cache_name[g_cache_n] = name;
+    g_cache_blob[g_cache_n] = blob;
+    g_cache_n += 1;
+}
+
+/// Load the model blob for `name`. An empty name means the default/sole model.
+/// Resolution order:
+///   1. $QNX_AGENT_MODEL_<NAME> (or $QNX_AGENT_MODEL for the default) -> that file
+///   2. the executable's own appended ELTHBLOB v2 table (by name), else a v1 trailer
+pub fn loadNamed(name: []const u8) ?[]const u8 {
+    if (cacheGet(name)) |blob| return blob;
+    const blob = fromEnvName(name) orelse fromHostNamed(name);
+    cachePut(name, blob);
+    return blob;
+}
+
+pub fn load() ?[]const u8 {
+    return loadNamed("");
+}
+
+fn fromEnvName(name: []const u8) ?[]const u8 {
+    var keybuf: [64]u8 = undefined;
+    const pfx: []const u8 = if (name.len == 0) "QNX_AGENT_MODEL" else "QNX_AGENT_MODEL_";
+    @memcpy(keybuf[0..pfx.len], pfx);
+    var i: usize = pfx.len;
+    if (name.len != 0) {
+        for (name) |ch| {
+            if (i >= keybuf.len - 1) break;
+            keybuf[i] = std.ascii.toUpper(ch);
+            i += 1;
+        }
+    }
+    keybuf[i] = 0;
+    const value = std.c.getenv(@ptrCast(&keybuf)) orelse return null;
     const path = std.mem.span(value);
     const fd = openReadOnly(path) orelse return null;
     defer _ = std.c.close(fd);
     const size = fileSize(fd) orelse return null;
     if (size == 0) return null;
     return mapRegion(fd, 0, size);
+}
+
+fn fromHostNamed(name: []const u8) ?[]const u8 {
+    var path_buf: [4096]u8 = undefined;
+    const path = selfPath(&path_buf) orelse return null;
+    const fd = openReadOnly(path) orelse return null;
+    defer _ = std.c.close(fd);
+
+    const size = fileSize(fd) orelse return null;
+
+    // v2: named table of appended blobs.
+    if (size >= @sizeOf(Trailer2)) {
+        var t2: Trailer2 = undefined;
+        if (preadExact(fd, std.mem.asBytes(&t2), size - @sizeOf(Trailer2))) {
+            if (std.mem.eql(u8, &t2.magic, MAGIC2) and t2.version == VERSION2) {
+                const count = @min(t2.count, MAX_MODELS);
+                var pick: ?Entry = null;
+                if (name.len == 0) {
+                    if (count > 0) pick = t2.entries[0];
+                } else {
+                    for (t2.entries[0..count]) |ent| {
+                        if (std.mem.eql(u8, std.mem.sliceTo(ent.name[0..], 0), name)) {
+                            pick = ent;
+                            break;
+                        }
+                    }
+                }
+                if (pick) |ent| {
+                    if (ent.length != 0 and ent.offset + ent.length <= size)
+                        return mapRegion(fd, ent.offset, ent.length);
+                }
+                return null;
+            }
+        }
+    }
+
+    // v1: a single trailer at EOF (only meaningful for the default model).
+    if (size < @sizeOf(Trailer)) return null;
+    var trailer: Trailer = undefined;
+    if (!preadExact(fd, std.mem.asBytes(&trailer), size - @sizeOf(Trailer))) return null;
+    if (!std.mem.eql(u8, &trailer.magic, MAGIC)) return null;
+    if (trailer.version != VERSION) return null;
+    if (trailer.model_length == 0) return null;
+    if (trailer.model_offset + trailer.model_length > size) return null;
+    return mapRegion(fd, trailer.model_offset, trailer.model_length);
 }
 
 extern "c" fn posix_madvise(addr: [*]u8, length: usize, advice: c_int) c_int;

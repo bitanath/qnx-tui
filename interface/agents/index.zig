@@ -25,10 +25,19 @@ pub const has_dotprod = builtin.cpu.arch == .aarch64 and std.Target.aarch64.feat
 pub const has_i8mm = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .i8mm);
 pub const has_fullfp16 = builtin.cpu.arch == .aarch64 and std.Target.aarch64.featureSetHas(builtin.cpu.features, .fullfp16);
 
-fn modelData() []const u8 {
+fn modelDataFor(name: []const u8) []const u8 {
     if (!build_opts.hostModel) return embedded;
-    if (host_model == null) host_model = stream.load() orelse "";
-    return host_model.?;
+    if (name.len == 0) {
+        if (host_model == null) host_model = stream.loadNamed("") orelse "";
+        return host_model.?;
+    }
+    // A named blob (e.g. the intent-parsing LLM) comes from the appended table
+    // or $QNX_AGENT_MODEL_<NAME>; the host harness's model_set_data is the default.
+    return stream.loadNamed(name) orelse "";
+}
+
+fn modelData() []const u8 {
+    return modelDataFor("");
 }
 
 var last_load_ns: u64 = 0;
@@ -42,6 +51,7 @@ const Model = struct {
     ctx: c.Context,
     draft: c.Context = .{}, //HACK spec: optional draft model for speculative decoding
     has_draft: bool = false,
+    blob: []const u8 = &.{}, // the GGUF this Model was loaded from
     load_ns: u64,
 
     fn generate(self: *Model, messages: []const c.ChatMessage, callback: ?c.FnRender, cancel: ?*const std.atomic.Value(bool)) ![]u8 {
@@ -49,21 +59,24 @@ const Model = struct {
             .type = "generate",
             .chat_history = messages,
             .cb_render = callback,
-        }, modelData(), null, cancel, self.arena.allocator());
+        }, self.blob, null, cancel, self.arena.allocator());
     }
 };
 
-fn createModel(system_prompt: []const u8, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) !*Model {
+fn createModelNamed(name: []const u8, system_prompt: []const u8, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) !*Model {
     const model = try c.heap.create(Model);
     model.* = .{
         .arena = std.heap.ArenaAllocator.init(c.heap),
         .ctx = .{},
+        .blob = &.{},
         .load_ns = 0,
     };
     errdefer {
         model.arena.deinit();
         c.heap.destroy(model);
     }
+    const blob = modelDataFor(name);
+    model.blob = blob;
     const start = c.nowNs();
     _ = try genny.conversation(&model.ctx, .{
         .type = "load",
@@ -73,10 +86,14 @@ fn createModel(system_prompt: []const u8, max_tokens: i32, temperature: f64, top
         .temperature = temperature,
         .top_p = top_p,
         .top_k = top_k,
-    }, modelData(), null, null, model.arena.allocator());
+    }, blob, null, null, model.arena.allocator());
     model.load_ns = c.nowNs() -| start;
     if (model.ctx.config) |cfg| cfg.think = build_opts.think;
     return model;
+}
+
+fn createModel(system_prompt: []const u8, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) !*Model {
+    return createModelNamed("", system_prompt, max_tokens, temperature, top_p, top_k);
 }
 
 fn destroyModel(model: *Model) void {
@@ -96,6 +113,13 @@ pub export fn model_create(system_prompt: [*:0]const u8) ?*Model {
 
 pub export fn model_create_ex(system_prompt: [*:0]const u8, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) ?*Model {
     const model = createModel(std.mem.sliceTo(system_prompt, 0), max_tokens, temperature, top_p, top_k) catch return null;
+    return model;
+}
+
+/// Like model_create_ex, but selects a named baked/overridden GGUF blob
+/// (see accelerator.loadNamed). Used by cyclops for its second model.
+pub export fn model_create_ex_named(name: [*:0]const u8, system_prompt: [*:0]const u8, max_tokens: i32, temperature: f64, top_p: f64, top_k: i32) ?*Model {
+    const model = createModelNamed(std.mem.sliceTo(name, 0), std.mem.sliceTo(system_prompt, 0), max_tokens, temperature, top_p, top_k) catch return null;
     return model;
 }
 

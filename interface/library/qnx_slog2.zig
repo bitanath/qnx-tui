@@ -136,3 +136,70 @@ fn parseWithFlags(arena: std.mem.Allocator, flags: u32, match: ?[]const u8, max:
 pub fn setPollInterval(ms: c_uint) void {
     _ = slog2_parse_settings(SETTINGS_NOTIFY_POLL_INTERVAL, ms);
 }
+
+//MARK: - writer (slog2_register + slog2c); link with -lslog2
+// The read side above uses libslog2parse; this side uses libslog2. Both are
+// thin FFI over the system slog2 API (<sys/slog2.h>).
+
+pub const Buffer = ?*anyopaque; // slog2_buffer_t
+
+pub const Severity = struct {
+    pub const shutdown: u8 = 0;
+    pub const critical: u8 = 1;
+    pub const err: u8 = 2;
+    pub const warning: u8 = 3;
+    pub const notice: u8 = 4;
+    pub const info: u8 = 5;
+    pub const debug1: u8 = 6;
+    pub const debug2: u8 = 7;
+};
+
+const BufferConfig = extern struct {
+    buffer_name: ?[*:0]const u8,
+    num_pages: c_int,
+};
+
+const SLOG2_MAX_BUFFERS = 4;
+
+const BufferSetConfig = extern struct {
+    num_buffers: c_int,
+    buffer_set_name: ?[*:0]const u8,
+    verbosity_level: u8,
+    buffer_config: [SLOG2_MAX_BUFFERS]BufferConfig,
+    max_retries: u32,
+};
+
+extern "c" fn slog2_register(config: *const BufferSetConfig, handles: [*]Buffer, flags: u32) c_int;
+extern "c" fn slog2c(buffer: Buffer, code: u16, severity: u8, data: [*:0]const u8) c_int;
+extern "c" fn slog2_set_default_buffer(buffer: Buffer) Buffer;
+
+pub const Logger = struct {
+    buffer: Buffer = null,
+    registered: bool = false,
+
+    /// Register a slog2 buffer set named `name` and make it the default.
+    pub fn register(self: *Logger, name: [*:0]const u8, pages: c_int) bool {
+        var cfg = std.mem.zeroes(BufferSetConfig);
+        cfg.num_buffers = 1;
+        cfg.buffer_set_name = name;
+        cfg.verbosity_level = Severity.debug2;
+        cfg.buffer_config[0] = .{ .buffer_name = name, .num_pages = pages };
+        cfg.max_retries = 0;
+        var handles: [SLOG2_MAX_BUFFERS]Buffer = .{ null, null, null, null };
+        if (slog2_register(&cfg, &handles, 0) != 0) return false;
+        self.buffer = handles[0];
+        _ = slog2_set_default_buffer(self.buffer);
+        self.registered = true;
+        return true;
+    }
+
+    /// printf-style log via a stack buffer + slog2c (avoids varargs FFI).
+    /// No-op until register() succeeds, so callers can log unconditionally.
+    pub fn log(self: *Logger, severity: u8, comptime fmt: []const u8, args: anytype) void {
+        if (!self.registered) return;
+        var buf: [512]u8 = undefined;
+        const msg = std.fmt.bufPrint(buf[0 .. buf.len - 1], fmt, args) catch return;
+        buf[msg.len] = 0;
+        _ = slog2c(self.buffer, 0, severity, @ptrCast(&buf));
+    }
+};

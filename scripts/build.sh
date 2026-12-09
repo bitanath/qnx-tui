@@ -252,8 +252,8 @@ for n in "${APPS[@]}"; do
         "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" \
         "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
     cyclops)
-      ROOT_DEPS=( --dep agents --dep model --dep llms )
-      MORE=()
+      ROOT_DEPS=( --dep agents --dep model --dep llms --dep qnx_slog2 )
+      MORE=( -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
       EXTRA=() ;;
     *)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
@@ -324,7 +324,7 @@ docker exec qnx-qsc bash -c "
   for b in $UI_BINS; do
     echo \"   linking \$b\"
     XLIB=''
-    case \"\$b\" in cyclops) XLIB='-lscreen' ;; esac
+    case \"\$b\" in cyclops) XLIB='-lscreen -lslog2' ;; esac
     qcc -V$QCC_V '$CB/obj/'\$b'_$ARCH.o' \$UI_OBJS \$XLIB -o '$CB/bin/'\$b'_$ARCH' -lm -lc++ -lsocket -lslog2parse
   done
 
@@ -364,10 +364,67 @@ print(f"      +{model_length} bytes at offset {model_offset} -> {os.path.getsize
 PY
 }
 
+bake_multi() { # bake_multi <bin-name> name1 gguf1 [name2 gguf2 ...] -> ELTHBLB2 table
+  local bin="$B/bin/$1_$ARCH"; shift
+  local args=()
+  while [ $# -ge 2 ]; do
+    local gguf="$ROOT/$2"
+    [ -f "$gguf" ] || { echo "error: no $2 — run scripts/download.sh first" >&2; exit 1; }
+    printf '   %s <- %s (as "%s")\n' "$1" "$2" "$1"
+    args+=("$1" "$gguf")
+    shift 2
+  done
+  python3 - "$bin" "${args[@]}" <<'PY'
+import os, struct, sys
+
+exe = sys.argv[1]
+pairs = sys.argv[2:]
+ALIGN = 16384          # 4x the QNX page: the loader can only map at page boundaries
+NAME_MAX = 16          # keep in sync with interface/agents/accelerator.zig
+MAX_MODELS = 4
+
+before_size = os.path.getsize(exe)
+entries = []
+with open(exe, "ab") as out:
+    for i in range(0, len(pairs), 2):
+        name, model = pairs[i], pairs[i + 1]
+        size = out.tell()
+        model_offset = -(-size // ALIGN) * ALIGN
+        out.write(b"\0" * (model_offset - size))
+        model_length = os.path.getsize(model)
+        with open(model, "rb") as m:
+            while chunk := m.read(1 << 22):
+                out.write(chunk)
+        entries.append((name, model_offset, model_length))
+        print(f"      {name}: +{model_length} bytes at offset {model_offset}")
+    out.write(b"ELTHBLB2")                                    # magic
+    out.write(struct.pack("<II", 2, len(entries)))            # version, count
+    for i in range(MAX_MODELS):
+        if i < len(entries):
+            name, off, ln = entries[i]
+            out.write(name.encode("ascii")[: NAME_MAX - 1].ljust(NAME_MAX, b"\0"))
+            out.write(struct.pack("<QQ", off, ln))
+        else:
+            out.write(b"\0" * 32)
+    out.write(struct.pack("<Q", before_size))
+    out.write(b"\0" * 32)                                     # digest (unused)
+print(f"      -> {os.path.getsize(exe)} bytes total")
+PY
+}
+
 [ "$BUILD_FRAMEWORK" = 1 ] && bake qnx-tui "$MODEL_FILE"
 for n in "${APPS[@]}"; do
-  read -r _ amfile <<<"$(model_fields "$(app_model "$n")")"
-  bake "$n" "$amfile"
+  if [ "$n" = cyclops ]; then
+    # Two models in one binary: the intent-parsing LLM ("lfm") and the detector
+    # ("falcon"). Both can still be overridden per name at runtime via
+    # $QNX_AGENT_MODEL_LFM / $QNX_AGENT_MODEL_FALCON (approach B).
+    read -r _ lfmfile <<<"$(model_fields LFM)"
+    read -r _ falconfile <<<"$(model_fields FALCON)"
+    bake_multi cyclops lfm "$lfmfile" falcon "$falconfile"
+  else
+    read -r _ amfile <<<"$(model_fields "$(app_model "$n")")"
+    bake "$n" "$amfile"
+  fi
 done
 
 step 8/8 "clean up what only the build needed"

@@ -650,10 +650,12 @@ def _dashed_rect(draw, box, color, width=2, dash=6, gap=4):
 def make_panel(frame: Image.Image, engine_boxes, ref_boxes) -> Image.Image:
     panel = frame.copy()
     d = ImageDraw.Draw(panel)
-    for det in engine_boxes:
-        _dashed_rect(d, _xyxy_px(det), ENGINE_COLOR)
+    # Thick solid reference, then a thin dashed engine box on top: the green
+    # frame stays visible around the red dashes even when the boxes coincide.
     for det in ref_boxes:
-        d.rectangle(_xyxy_px(det), outline=REF_COLOR, width=2)
+        d.rectangle(_xyxy_px(det), outline=REF_COLOR, width=3)
+    for det in engine_boxes:
+        _dashed_rect(d, _xyxy_px(det), ENGINE_COLOR, width=1)
     return panel
 
 
