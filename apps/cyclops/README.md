@@ -32,10 +32,14 @@ virtual camera (file_camera MOV) ────┘                                
   torch reference exactly. The engine's batched GEMM makes F16 fast despite its size.
 - **Runaway-scan guard:** when the queried object is absent, Falcon-Perception can enter a
   degenerate "scan" — a dense sweep of near-identical boxes filling the whole step budget
-  (the reference model does this too). Genuine detections end with the model's end-of-
-  sequence token; a scan never does, so `detect` drops a decode that did not conclude
-  with eos. This keeps real single- and multi-object results while removing the spurious
-  tens-of-boxes output.
+  (the reference model does this too). Genuine detections end with a stop token
+  (`<|end_of_text|>` or `<|end_of_query|>`, matching the official `generate`); a scan never
+  does, so `detect` drops a decode that does not conclude with a stop token. This keeps
+  real single- and multi-object results while removing the spurious tens-of-boxes output.
+- **Input cap:** the detector is fed at most **448×256** (`cyclops_set_max_dim`), cutting
+  image tokens from ~897 to ~465 (the O(L²) attention dominates a frame) for ~1.9×. The
+  engine's own default stays 1024 (reference behavior); below ~448 the car detection
+  degrades — the engine floors the shorter side at 256.
 
 ## UI
 

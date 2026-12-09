@@ -98,6 +98,15 @@ const F = struct {
 
 var g_falcon: ?*F = null;
 
+// Cap on the longer side of the input image before patching (the official processor's
+// max_dimension, default 1024). Lowering it cuts the image-token count — and therefore
+// the O(L^2) attention — at some detection-detail cost.
+var g_max_dim: usize = 1024;
+
+pub fn setMaxDim(d: usize) void {
+    if (d >= 64) g_max_dim = d;
+}
+
 
 fn metaU32(gguf: *c.GGUFMetadata, name: []const u8, comptime def: usize) usize {
     return @intFromFloat(gguf.number_meta.get(name) orelse @as(f64, @floatFromInt(def)));
@@ -287,8 +296,8 @@ const Pre = struct { th: usize, tw: usize, pix: []u8 };
 fn preprocess(allocator: std.mem.Allocator, rgb: []const u8, w: usize, h: usize, patch: usize) !Pre {
     const min_pixels: usize = 56 * 56;
     const max_pixels: usize = 28 * 28 * 1280;
-    // step 1: keep within [256, 1024] (matches processing_falcon_perception.resize_image_if_necessary)
-    const s1 = resizeImageIfNecessary(w, h, 256, 1024);
+    // step 1: keep within [256, max_dim] (matches processing_falcon_perception.resize_image_if_necessary)
+    const s1 = resizeImageIfNecessary(w, h, 256, g_max_dim);
     var cur: []const u8 = rgb;
     var cw = w;
     var ch = h;
@@ -747,6 +756,10 @@ pub fn isFalcon(ctx: *c.Context) bool {
 }
 
 pub fn setup(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Allocator) !void {
+    if (std.c.getenv("FALCON_MAX_DIM")) |s| {
+        const n = std.fmt.parseInt(usize, std.mem.span(s), 10) catch 0;
+        if (n >= 64) g_max_dim = n;
+    }
     const a = "falcon_perception";
     var cfg = Cfg{};
     cfg.dim = metaU32(gguf, a ++ ".embedding_length", 1024);
@@ -949,7 +962,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     var n_hist: usize = 0;
     var streak: usize = 0;
     var stopped = false;
-    var ended_eos = false;
+    var ended_stop = false;
     var steps: usize = 0;
 
     while (!stopped and steps < max_new) : (steps += 1) {
@@ -980,9 +993,9 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
                 }
                 pending = null;
             }
-        } else if (tok == cfg.eos_id) {
+        } else if (tok == cfg.eos_id or tok == cfg.end_of_query_id) {
             stopped = true;
-            ended_eos = true;
+            ended_stop = true;
         }
         if (stopped) break;
 
@@ -997,11 +1010,11 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
         f.last_tok = @intCast(argmax(f.s.logits[0..cfg.vocab]));
         if (f.s.pos >= f.s.cap - 1) break;
     }
-    // A genuine detection ends with the model's end-of-sequence token. The open-vocab
-    // detector running away on a frame where the query is absent ("scan") instead fills
-    // the whole step budget with a dense sweep of near-identical boxes and never emits
-    // eos. Reject that: it produced tens of spurious boxes where the reference sees one
-    // (or none). Legitimate multi-object frames do conclude with eos and are kept.
-    if (!ended_eos) return 0;
+    // A genuine detection ends with the model's stop token (eos or end-of-query). The
+    // open-vocab detector running away on a frame where the query is absent ("scan")
+    // instead fills the whole step budget with a dense sweep of near-identical boxes and
+    // never stops. Reject that: it produced tens of spurious boxes where the reference
+    // sees one (or none). Legitimate multi-object frames do conclude with a stop token.
+    if (!ended_stop) return 0;
     return boxes;
 }

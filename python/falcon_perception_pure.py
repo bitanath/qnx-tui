@@ -53,6 +53,7 @@ DEFAULT_CONFIG = {
     "seg_token_id": 262,
     "do_segmentation": True,
     "eos_id": 11,
+    "end_of_query_id": 263,
     "img_id": 227,
     "image_cls_token_id": 244,
     "image_reg_1_token_id": 245,
@@ -580,7 +581,7 @@ class FalconPerceptionModel(nn.Module):
         )
 
         kv_cache = KVCache(B, S, c.n_heads, c.head_dim, c.n_layers)
-        stop_ids = torch.tensor([c.eos_id], device=device)
+        stop_ids = torch.tensor([c.eos_id, getattr(c, "end_of_query_id", 263)], device=device)
 
         # -- Prefill --------------------------------------------------------
         pos_t_l = pos_t.long()

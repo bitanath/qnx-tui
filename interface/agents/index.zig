@@ -563,6 +563,11 @@ pub export fn cyclops_is_model(handle: ?*Model) bool {
     return falcon.isFalcon(&model.ctx);
 }
 
+/// Cap the longer side of the detector input (image-token / speed trade-off).
+pub export fn cyclops_set_max_dim(dim: usize) void {
+    falcon.setMaxDim(dim);
+}
+
 pub export fn cyclops_detect(
     handle: ?*Model,
     rgb: [*]const u8,

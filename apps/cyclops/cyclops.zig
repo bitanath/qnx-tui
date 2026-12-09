@@ -160,8 +160,13 @@ const LFM_SYSTEM =
 
 //MARK: - camera (libcam, guest-only: bound at runtime)
 
-const CameraBuffer = extern struct {
-    frametype: i32,
+// Cap on the detector input's longer side. The official processor's max_dimension is
+// 1024; lowering it cuts the image-token count (and the O(L^2) attention that dominates
+// a frame) at some detection-detail cost. 448 -> 448x256 (465 tokens vs 897 at full
+// res, ~1.9x) keeps bike/car counts on the fixtures; below that car detection collapses.
+const DETECT_MAX_DIM: usize = 448;
+
+const CameraBuffer = extern struct {    frametype: i32,
     _pad0: u32 = 0,
     framesize: u64,
     framebuf: ?[*]u8,
@@ -645,6 +650,9 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         return 1;
     };
     g_app.falcon = falcon;
+
+    // Cap the detector input (image-token / speed trade-off; see cyclops_set_max_dim).
+    e.cyclops_set_max_dim(DETECT_MAX_DIM);
 
     g_app.lfm = e.model_create_ex_named("lfm", LFM_SYSTEM, 96, 0.0, 0.9, 40);
     if (g_app.lfm == null) g_app.log.log(slog.Severity.warning, "cyclops: lfm model load failed (UI parse disabled)", .{});
