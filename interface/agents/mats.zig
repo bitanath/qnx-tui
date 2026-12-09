@@ -326,6 +326,64 @@ fn batchF32(comptime deq: RowDeqFn, ctx: *c.Context, out: []f32, out_stride: usi
     return true;
 }
 
+/// Fused f16 GEMV for a single token: widen each weight element from f16 to f32 on
+/// the fly instead of dequantizing a whole row into scratch and reading it back. In
+/// the autoregressive decode (n_tokens == 1) the scratch write+read dominates the
+/// matmul, so dropping it is a big win. Bit-exact: same f16->f32 rounding and the
+/// same dotF32 accumulation order (two accumulators over 16-wide chunks, 8-wide then
+/// scalar tail).
+fn gemvF16Fused(ctx: *c.Context, out: []f32, x: []const f32, qw: c.QuantizedTensor) bool {
+    const ggu = ctx.gguf_uint8 orelse return false;
+    const T = struct {
+        out: []f32,
+        x: []const f32,
+        base: []const u8,
+        cols: usize,
+        row_size: usize,
+        rows_total: usize,
+        next: *std.atomic.Value(usize),
+
+        fn work(t: *@This(), _: usize, _: usize, _: usize) void {
+            while (true) {
+                const row = t.next.fetchAdd(16, .monotonic);
+                if (row >= t.rows_total) break;
+                const hi = @min(row + 16, t.rows_total);
+                for (row..hi) |r| {
+                    const off = r * t.row_size;
+                    var acc0: V8 = @splat(0.0);
+                    var acc1: V8 = @splat(0.0);
+                    var j: usize = 0;
+                    while (j + 16 <= t.cols) : (j += 16) {
+                        const w0 = dequant.vectorF16(t.base, off + j * 2);
+                        const w1 = dequant.vectorF16(t.base, off + (j + 8) * 2);
+                        const x0: V8 = @as(*const [8]f32, @ptrCast(&t.x[j])).*;
+                        const x1: V8 = @as(*const [8]f32, @ptrCast(&t.x[j + 8])).*;
+                        acc0 = @mulAdd(V8, x0, w0, acc0);
+                        acc1 = @mulAdd(V8, x1, w1, acc1);
+                    }
+                    while (j + 8 <= t.cols) : (j += 8) {
+                        const w0 = dequant.vectorF16(t.base, off + j * 2);
+                        const x0: V8 = @as(*const [8]f32, @ptrCast(&t.x[j])).*;
+                        acc0 = @mulAdd(V8, x0, w0, acc0);
+                    }
+                    var sum: f32 = @reduce(.Add, acc0 + acc1);
+                    while (j < t.cols) : (j += 1) {
+                        const h = t.base[off + j * 2] | (@as(u16, t.base[off + j * 2 + 1]) << 8);
+                        sum += t.x[j] * fp16ToFp32(h);
+                    }
+                    t.out[r] = sum;
+                }
+            }
+        }
+    };
+    var counter = std.atomic.Value(usize).init(0);
+    var task = T{ .out = out, .x = x, .base = ggu[qw.data_offset..], .cols = qw.cols, .row_size = qw.row_size, .rows_total = qw.rows, .next = &counter };
+    hyper.init(ctx.n_threads);
+    if (hyper.run(T, qw.rows, T.work, &task)) return true;
+    T.work(&task, 0, 0, 0);
+    return true;
+}
+
 /// C[t, :] = x[t, :] @ W^T for all t in 0..n_tokens, with `out`/`x` given as strided
 /// bases (`out[t*out_stride]`, `x[t*x_stride]`). Runs the batched f32 GEMM for Q8/F16
 /// weights; falls back to the per-token path for anything else or a single token.
@@ -335,6 +393,9 @@ pub fn matmulQuantizedBatch(ctx: *c.Context, out: []f32, out_stride: usize, x: [
     const cols = qw.cols;
     // Parallelize over rows even for a single token (the decode path): the L=1
     // matmuls used to fall through to the single-threaded dotRows loop.
+    if (n_tokens == 1 and qw.quant_type == .F16) {
+        if (gemvF16Fused(ctx, out[0..rows], x[0..cols], qw)) return;
+    }
     if (n_tokens >= 1) {
         const ok = switch (qw.quant_type) {
             .Byte => batchF32(deqByteRowF32, ctx, out, out_stride, x, x_stride, n_tokens, qw),

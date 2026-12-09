@@ -419,9 +419,18 @@ pub const Pool = struct {
     fn workerMain(self: *Pool, idx: usize) void {
         var seen: u32 = 0;
         while (true) {
+            // Spin briefly before yielding: a bare `yield()` (swtch_pri) here makes the
+            // workers syscall-stall between rounds, so a parallelFor that follows a short
+            // serial section pays a wake-up latency on every dispatch.
+            var spins: u32 = 0;
             while (self.round.load(.acquire) == seen) {
                 if (self.shutdown.load(.acquire)) return;
-                std.Thread.yield() catch {};
+                spins += 1;
+                if (spins < 8192) {
+                    std.atomic.spinLoopHint();
+                } else {
+                    std.Thread.yield() catch {};
+                }
             }
 
             seen = self.round.load(.acquire);

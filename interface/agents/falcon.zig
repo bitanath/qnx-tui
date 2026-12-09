@@ -111,6 +111,7 @@ pub fn setMaxDim(d: usize) void {
 pub var g_prof: [12]u64 = [12]u64{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 pub var g_dec_ns: u64 = 0;
 pub var g_dec_steps: u64 = 0;
+pub var g_prep_ns: u64 = 0;
 
 
 fn metaU32(gguf: *c.GGUFMetadata, name: []const u8, comptime def: usize) usize {
@@ -462,6 +463,80 @@ const AttnJob = struct {
     }
 };
 
+const QkRopeJob = struct {
+    f: *F,
+    layer: usize,
+    pos0: usize,
+    pos_hw: ?[]const f32,
+    L: usize,
+    next: *std.atomic.Value(usize),
+
+    fn work(t: *QkRopeJob, _: usize, _: usize, _: usize) void {
+        const f = t.f;
+        const cfg = f.cfg;
+        const nh = cfg.n_heads;
+        const nkv = cfg.n_kv_heads;
+        const hd = cfg.head_dim;
+        const nf = hd / 4;
+        const qdim = nh * hd;
+        const kv_dim = nkv * hd;
+        const kvdim = nh * hd;
+        const rep = nh / nkv;
+        const qkv_dim = qdim + 2 * kv_dim;
+        const eps = cfg.eps;
+        const layer_k = f.s.kcache[t.layer * f.s.cap * kvdim ..];
+        const layer_v = f.s.vcache[t.layer * f.s.cap * kvdim ..];
+        const total_tokens = t.L;
+        while (true) {
+            const tt = t.next.fetchAdd(8, .monotonic);
+            if (tt >= total_tokens) break;
+            const hi = @min(tt + 8, total_tokens);
+            for (tt..hi) |tt2| {
+                const base = tt2 * qkv_dim;
+                const q = f.s.qkv[base..][0..qdim];
+                const k8 = f.s.qkv[base + qdim ..][0..kv_dim];
+                const v8 = f.s.qkv[base + qdim + kv_dim ..][0..kv_dim];
+                for (0..nh) |hh| rmsNormNW(q[hh * hd ..][0..hd], hd, eps);
+                for (0..nkv) |kh| rmsNormNW(k8[kh * hd ..][0..hd], hd, eps);
+
+                // temporal rope on q (all heads)
+                for (0..nh) |hh| {
+                    const b = hh * hd;
+                    for (0..nf) |i| rotPair(q, b, i, f.s.rope_cos[tt2 * nf + i], f.s.rope_sin[tt2 * nf + i]);
+                }
+                // replicate k8/v8 to nh heads; rope the replicated k like the reference
+                const kdst = layer_k[(t.pos0 + tt2) * kvdim ..][0..kvdim];
+                const vdst = layer_v[(t.pos0 + tt2) * kvdim ..][0..kvdim];
+                for (0..nh) |hh| {
+                    const src = (hh / rep) * hd;
+                    const kb = hh * hd;
+                    @memcpy(kdst[kb..][0..hd], k8[src..][0..hd]);
+                    @memcpy(vdst[kb..][0..hd], v8[src..][0..hd]);
+                    for (0..nf) |i| rotPair(kdst, kb, i, f.s.rope_cos[tt2 * nf + i], f.s.rope_sin[tt2 * nf + i]);
+                }
+                // golden 2D rope (image tokens only), per head
+                if (t.pos_hw) |hw| {
+                    const yy = hw[tt2 * 2];
+                    const xx = hw[tt2 * 2 + 1];
+                    if (!std.math.isNan(yy)) {
+                        const g = f.w.golden;
+                        for (0..nh) |hh| {
+                            const bq = hh * hd + hd / 2;
+                            const bk = hh * hd + hd / 2;
+                            for (0..nf) |i| {
+                                const ang = yy * g[(hh * nf + i) * 2] + xx * g[(hh * nf + i) * 2 + 1];
+                                rotPair(q, bq, i, @cos(ang), @sin(ang));
+                                rotPair(kdst, bk, i, @cos(ang), @sin(ang));
+                            }
+                        }
+                    }
+                }
+                @memcpy(f.s.q[tt2 * qdim ..][0..qdim], q);
+            }
+        }
+    }
+};
+
 fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_xy: ?[]const f32, size_hw: ?[]const f32, pixel: ?Pre, pos_t: []const i64, pos_hw: ?[]const f32, want_logits: bool) void {
     const cfg = f.cfg;
     const dim = cfg.dim;
@@ -471,9 +546,7 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
     const hd = cfg.head_dim;
     const nf = hd / 4;
     const qdim = nh * hd;
-    const rep = nh / nkv;
     const kv_dim = nkv * hd;
-    const kvdim = nh * hd;
     const qkv_dim = qdim + 2 * kv_dim;
     const ffn = cfg.ffn_dim;
     const eps = cfg.eps;
@@ -492,11 +565,17 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
         _t = c.nowNs();
         const pw = p.tw / cfg.patch;
         const phh = p.th / cfg.patch;
-        img_end_idx = NI0 + pw * phh;
+        const npat = pw * phh;
+        const pst = cfg.patch * cfg.patch * 3;
+        img_end_idx = NI0 + npat;
+        // Pack every patch into one [npat x 768] activation matrix and run the
+        // image projector as a single batched GEMM, instead of one tiny
+        // parallelFor per patch (465 of them).
+        const xb = f.s.xr;
         var pi: usize = 0;
         for (0..phh) |yr| {
             for (0..pw) |xc| {
-                var pv: [768]f32 = undefined;
+                const pv = xb[pi * pst ..][0..pst];
                 for (0..cfg.patch) |dy| {
                     for (0..cfg.patch) |dx| {
                         for (0..3) |ch| {
@@ -505,12 +584,11 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
                         }
                     }
                 }
-                const slot = NI0 + pi;
-                matmulQuanted(ctx, f.s.proj[0..dim], &pv, f.w.img_projector);
-                @memcpy(f.s.h[slot * dim ..][0..dim], f.s.proj[0..dim]);
                 pi += 1;
             }
         }
+        matmulQuantedBatch(ctx, f.s.proj, dim, xb, pst, npat, f.w.img_projector);
+        @memcpy(f.s.h[NI0 * dim ..][0 .. npat * dim], f.s.proj[0 .. npat * dim]);
         g_prof[1] += c.nowNs() - _t;
     }
 
@@ -544,51 +622,11 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
         matmulQuantedBatch(ctx, f.s.qkv, qkv_dim, f.s.xr, dim, L, f.w.layers[layer].wqkv);
         g_prof[4] += c.nowNs() - _t;
 
-        const layer_k = f.s.kcache[layer * f.s.cap * kvdim ..];
-        const layer_v = f.s.vcache[layer * f.s.cap * kvdim ..];
         _t = c.nowNs();
-        for (0..L) |t| {
-            const base = t * qkv_dim;
-            const q = f.s.qkv[base..][0..qdim];
-            const k8 = f.s.qkv[base + qdim ..][0..kv_dim];
-            const v8 = f.s.qkv[base + qdim + kv_dim ..][0..kv_dim];
-            for (0..nh) |hh| rmsNormNW(q[hh * hd ..][0..hd], hd, eps);
-            for (0..nkv) |kh| rmsNormNW(k8[kh * hd ..][0..hd], hd, eps);
-
-            // temporal rope on q (all heads)
-            for (0..nh) |hh| {
-                const b = hh * hd;
-                for (0..nf) |i| rotPair(q, b, i, f.s.rope_cos[t * nf + i], f.s.rope_sin[t * nf + i]);
-            }
-            // replicate k8/v8 to nh heads; rope the replicated k like the reference (post repeat_kv)
-            const kdst = layer_k[(pos0 + t) * kvdim ..][0..kvdim];
-            const vdst = layer_v[(pos0 + t) * kvdim ..][0..kvdim];
-            for (0..nh) |hh| {
-                const src = (hh / rep) * hd;
-                const kb = hh * hd;
-                @memcpy(kdst[kb..][0..hd], k8[src..][0..hd]);
-                @memcpy(vdst[kb..][0..hd], v8[src..][0..hd]);
-                for (0..nf) |i| rotPair(kdst, kb, i, f.s.rope_cos[t * nf + i], f.s.rope_sin[t * nf + i]);
-            }
-            // golden 2D rope (image tokens only), per head
-            if (pos_hw) |hw| {
-                const yy = hw[t * 2];
-                const xx = hw[t * 2 + 1];
-                if (!std.math.isNan(yy)) {
-                    const g = f.w.golden;
-                    for (0..nh) |hh| {
-                        const bq = hh * hd + hd / 2;
-                        const bk = hh * hd + hd / 2;
-                        for (0..nf) |i| {
-                            const ang = yy * g[(hh * nf + i) * 2] + xx * g[(hh * nf + i) * 2 + 1];
-                            rotPair(q, bq, i, @cos(ang), @sin(ang));
-                            rotPair(kdst, bk, i, @cos(ang), @sin(ang));
-                        }
-                    }
-                }
-            }
-            @memcpy(f.s.q[t * qdim ..][0..qdim], q);
-        }
+        var qcounter_qk = std.atomic.Value(usize).init(0);
+        var qkjob = QkRopeJob{ .f = f, .layer = layer, .pos0 = pos0, .pos_hw = pos_hw, .L = L, .next = &qcounter_qk };
+        hyper.init(ctx.n_threads);
+        if (!hyper.run(QkRopeJob, L, QkRopeJob.work, &qkjob)) QkRopeJob.work(&qkjob, 0, 0, L);
         g_prof[5] += c.nowNs() - _t;
 
         var qcounter = std.atomic.Value(usize).init(0);
@@ -928,7 +966,9 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     const cfg = f.cfg;
     const allocator = ctx.allocator orelse return error.NoAllocator;
 
+    const _tpp = c.nowNs();
     const pre = try preprocess(allocator, rgb, w, h, cfg.patch);
+    g_prep_ns += c.nowNs() - _tpp;
     defer allocator.free(pre.pix);
     const pw = pre.tw / cfg.patch;
     const phh = pre.th / cfg.patch;
@@ -1044,7 +1084,8 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     g_dec_ns += c.nowNs() - _td;
     g_dec_steps += steps;
     if (std.c.getenv("FALCON_PROFILE") != null) {
-        std.debug.print("prof ms: emb={d} img={d} rope={d} norm={d} qkv={d} qkrope={d} attn={d} wo={d} ffnnorm={d} ffn={d} out={d} pre={d} | dec={d}/{d}steps\n", .{
+        std.debug.print("prof ms: prep={d} emb={d} img={d} rope={d} norm={d} qkv={d} qkrope={d} attn={d} wo={d} ffnnorm={d} ffn={d} out={d} pre={d} | dec={d}/{d}steps\n", .{
+            g_prep_ns / 1_000_000,
             g_prof[0] / 1_000_000, g_prof[1] / 1_000_000, g_prof[2] / 1_000_000, g_prof[3] / 1_000_000,
             g_prof[4] / 1_000_000, g_prof[5] / 1_000_000, g_prof[6] / 1_000_000, g_prof[7] / 1_000_000,
             g_prof[8] / 1_000_000, g_prof[9] / 1_000_000, g_prof[10] / 1_000_000, g_prof[11] / 1_000_000,
@@ -1053,6 +1094,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
         g_prof = [12]u64{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         g_dec_ns = 0;
         g_dec_steps = 0;
+        g_prep_ns = 0;
     }
     // A genuine detection ends with the model's stop token (eos or end-of-query). The
     // open-vocab detector running away on a frame where the query is absent ("scan")

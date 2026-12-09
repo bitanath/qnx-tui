@@ -286,7 +286,7 @@ const App = struct {
     boxes: [64]e.Box = undefined,
     n_boxes: usize = 0,
     frame_idx: usize = 0,
-    infer_every: usize = 24,
+    infer_every: usize = 1,
 };
 
 var g_app: App = .{};
@@ -618,7 +618,7 @@ fn handleEvent(ev: ?*anyopaque) void {
 
 pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     var unit: i32 = 2; // 2 = the demo's file_camera; USB UVC is usually 5
-    var infer_every: usize = 24;
+    var infer_every: usize = 1;
     var seed: ?[]const u8 = null;
     var i: usize = 1;
     const n: usize = @intCast(argc);
