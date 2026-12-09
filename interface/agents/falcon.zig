@@ -98,6 +98,7 @@ const F = struct {
 
 var g_falcon: ?*F = null;
 
+
 fn metaU32(gguf: *c.GGUFMetadata, name: []const u8, comptime def: usize) usize {
     return @intFromFloat(gguf.number_meta.get(name) orelse @as(f64, @floatFromInt(def)));
 }
@@ -328,8 +329,11 @@ const AttnJob = struct {
     pos0: usize,
     is_prefill: bool,
     img_end_idx: usize,
+    next: *std.atomic.Value(usize),
 
-    fn work(t: *AttnJob, _: usize, start: usize, end: usize) void {
+    const QB = 4; // queries processed together so each K/V chunk is loaded once
+
+    fn work(t: *AttnJob, _: usize, _: usize, _: usize) void {
         const f = t.f;
         const cfg = f.cfg;
         const nh = cfg.n_heads;
@@ -340,49 +344,105 @@ const AttnJob = struct {
         const total = t.pos0 + t.L;
         const layer_k = f.s.kcache[t.layer * f.s.cap * kvdim ..];
         const layer_v = f.s.vcache[t.layer * f.s.cap * kvdim ..];
-        for (start..end) |qt| {
-            const qoff = qt * qdim;
+        const scores = f.s.scores;
+        const qall = f.s.q;
+        const oall = f.s.att_out;
+
+        var qb0: usize = 0;
+        while (true) {
+            qb0 = t.next.fetchAdd(QB, .monotonic);
+            if (qb0 >= t.L) break;
+            const qn = @min(QB, t.L - qb0);
             for (0..nh) |hh| {
-                const qseg = f.s.q[qoff + hh * hd ..][0..hd];
-                var best: f32 = -std.math.inf(f32);
+                var best: [QB]f32 = undefined;
+                var inv: [QB]f32 = undefined;
+                var lse: [QB]f32 = undefined;
+                inline for (0..QB) |qi| best[qi] = -std.math.inf(f32);
+
+                // Pass 1 — scores. Load each K chunk once and reuse it for all QB
+                // queries (this is what makes the kernel bandwidth-bound otherwise).
                 var kv: usize = 0;
                 while (kv < total) : (kv += 1) {
-                    var allow = true;
-                    if (t.is_prefill) allow = (kv <= qt) or (qt < t.img_end_idx and kv < t.img_end_idx);
-                    if (!allow) {
-                        f.s.scores[qt * total + kv] = -std.math.inf(f32);
-                        continue;
+                    const kseg = layer_k[kv * kvdim + hh * hd ..][0..hd];
+                    var acc: [QB]V8 = undefined;
+                    inline for (0..QB) |qi| acc[qi] = @splat(0.0);
+                    var j: usize = 0;
+                    while (j + 8 <= hd) : (j += 8) {
+                        const kvv: V8 = @as(*const [8]f32, @ptrCast(&kseg[j])).*;
+                        inline for (0..QB) |qi| {
+                            if (qi < qn) {
+                                const qseg = qall[(qb0 + qi) * qdim + hh * hd ..][0..hd];
+                                acc[qi] = @mulAdd(V8, @as(*const [8]f32, @ptrCast(&qseg[j])).*, kvv, acc[qi]);
+                            }
+                        }
                     }
-                    const s = dot(qseg, layer_k[kv * kvdim + hh * hd ..][0..hd]) * scale;
-                    f.s.scores[qt * total + kv] = s;
-                    if (s > best) best = s;
+                    inline for (0..QB) |qi| {
+                        if (qi < qn) {
+                            const qt = qb0 + qi;
+                            var allow = true;
+                            if (t.is_prefill) allow = (kv <= qt) or (qt < t.img_end_idx and kv < t.img_end_idx);
+                            if (!allow) {
+                                scores[qt * total + kv] = -std.math.inf(f32);
+                            } else {
+                                const s = @reduce(.Add, acc[qi]) * scale;
+                                scores[qt * total + kv] = s;
+                                if (s > best[qi]) best[qi] = s;
+                            }
+                        }
+                    }
                 }
-                var sum: f32 = 0.0;
+                // Pass 2 — softmax per query.
+                inline for (0..QB) |qi| {
+                    if (qi < qn) {
+                        const srow = scores[(qb0 + qi) * total ..][0..total];
+                        var sum: f32 = 0.0;
+                        kv = 0;
+                        while (kv < total) : (kv += 1) {
+                            const e = @exp(srow[kv] - best[qi]);
+                            srow[kv] = e;
+                            sum += e;
+                        }
+                        inv[qi] = 1.0 / sum;
+                        lse[qi] = best[qi] + @log(sum);
+                    }
+                }
+                // Pass 3 — weighted sum. Load each V chunk once and reuse for all QB.
+                inline for (0..QB) |qi| {
+                    if (qi < qn) @memset(oall[(qb0 + qi) * qdim + hh * hd ..][0..hd], 0.0);
+                }
                 kv = 0;
                 while (kv < total) : (kv += 1) {
-                    const e = @exp(f.s.scores[qt * total + kv] - best);
-                    f.s.scores[qt * total + kv] = e;
-                    sum += e;
-                }
-                const inv = 1.0 / sum;
-                const lse = best + @log(sum);
-                const oseg = f.s.att_out[qoff + hh * hd ..][0..hd];
-                @memset(oseg, 0.0);
-                kv = 0;
-                while (kv < total) : (kv += 1) {
-                    const p = f.s.scores[qt * total + kv] * inv;
-                    if (p == 0.0) continue;
                     const vseg = layer_v[kv * kvdim + hh * hd ..][0..hd];
-                    const pv: V8 = @splat(p);
-                    var i: usize = 0;
-                    while (i + 8 <= hd) : (i += 8) {
-                        oseg[i..][0..8].* = @mulAdd(V8, pv, vseg[i..][0..8].*, oseg[i..][0..8].*);
+                    var p: [QB]f32 = undefined;
+                    inline for (0..QB) |qi| {
+                        if (qi < qn) p[qi] = scores[(qb0 + qi) * total + kv] * inv[qi];
                     }
-                    while (i < hd) : (i += 1) oseg[i] += p * vseg[i];
+                    var j: usize = 0;
+                    while (j + 8 <= hd) : (j += 8) {
+                        const vv: V8 = @as(*const [8]f32, @ptrCast(&vseg[j])).*;
+                        inline for (0..QB) |qi| {
+                            if (qi < qn) {
+                                if (p[qi] != 0.0) {
+                                    const oseg = oall[(qb0 + qi) * qdim + hh * hd ..][0..hd];
+                                    oseg[j..][0..8].* = @mulAdd(V8, @splat(p[qi]), vv, oseg[j..][0..8].*);
+                                }
+                            }
+                        }
+                    }
                 }
-                const sink = f.cur_sinks[hh];
-                const ss = 1.0 / (1.0 + @exp(-(lse - sink)));
-                for (0..hd) |i| oseg[i] *= ss;
+                // attention sink
+                inline for (0..QB) |qi| {
+                    if (qi < qn) {
+                        const sink = f.cur_sinks[hh];
+                        const ss = 1.0 / (1.0 + @exp(-(lse[qi] - sink)));
+                        const oseg = oall[(qb0 + qi) * qdim + hh * hd ..][0..hd];
+                        var i: usize = 0;
+                        while (i + 8 <= hd) : (i += 8) {
+                            oseg[i..][0..8].* = @as(V8, oseg[i..][0..8].*) * @as(V8, @splat(ss));
+                        }
+                        while (i < hd) : (i += 1) oseg[i] *= ss;
+                    }
+                }
             }
         }
     }
@@ -504,7 +564,8 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             @memcpy(f.s.q[t * qdim ..][0..qdim], q);
         }
 
-        var job = AttnJob{ .f = f, .layer = layer, .L = L, .pos0 = pos0, .is_prefill = is_prefill, .img_end_idx = img_end_idx };
+        var qcounter = std.atomic.Value(usize).init(0);
+        var job = AttnJob{ .f = f, .layer = layer, .L = L, .pos0 = pos0, .is_prefill = is_prefill, .img_end_idx = img_end_idx, .next = &qcounter };
         hyper.init(ctx.n_threads);
         if (!hyper.run(AttnJob, L, AttnJob.work, &job)) AttnJob.work(&job, 0, 0, L);
 
@@ -521,6 +582,7 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             @memcpy(xr, hh);
             rmsNormNW(xr, dim, eps);
         }
+
         // Batched: dequantize each w13 row once for all tokens; the SwiGLU gate is
         // computed in place in the first ffn lanes of each token's w13 output, then
         // w2 consumes that (att_out is free here, so it holds the w2 output).

@@ -5,6 +5,8 @@ const dequant = @import("dequant.zig");
 const hyper = @import("accelerator.zig");
 const build_opts = @import("build_opts");
 
+const V8 = @Vector(8, f32);
+
 const byteRowDotF32 = dequant.byteRowDotF32;
 
 pub const fp16ToFp32 = dequant.fp16ToFp32;
@@ -235,24 +237,75 @@ fn BatchF32Task(comptime deq: RowDeqFn) type {
         base: []const u8,
         cols: usize,
         row_size: usize,
+        rows_total: usize,
+        next: *std.atomic.Value(usize),
         scratch: []f32,
 
         fn work(t: *@This(), worker: usize, start: usize, end: usize) void {
+            // Dynamic work-stealing: pull row blocks from a shared counter instead of a
+            // static [start,end) split. On a big.LITTLE machine the static split makes
+            // the slow cores the critical path; stealing lets the fast cores finish more.
+            _ = start;
+            _ = end;
             const cols = t.cols;
             const scr = t.scratch[worker * 4 * cols ..][0 .. 4 * cols];
-            var row = start;
-            while (row < end) : (row += 4) {
-                const rb = @min(@as(usize, 4), end - row);
+            while (true) {
+                const row = t.next.fetchAdd(4, .monotonic);
+                if (row >= t.rows_total) break;
+                const rb = @min(@as(usize, 4), t.rows_total - row);
                 var r: usize = 0;
                 while (r < rb) : (r += 1) {
                     deq(scr[r * cols ..][0..cols], t.base, (row + r) * t.row_size, cols);
                 }
-                for (0..t.n_tokens) |ti| {
-                    const xr = t.x[ti * t.x_stride ..][0..cols];
-                    const orow = t.out[ti * t.out_stride + row ..];
-                    r = 0;
-                    while (r < rb) : (r += 1) {
-                        orow[r] = dotF32(scr[r * cols ..][0..cols], xr, cols);
+                if (rb == 4) {
+                    // Register-blocked (load each activation chunk once, reuse for the
+                    // four rows) but with the *same* accumulation order as dotF32 — two
+                    // accumulators per row, 16-wide then an 8-wide tail — so results stay
+                    // bit-identical to the unblocked path.
+                    for (0..t.n_tokens) |ti| {
+                        const xr = t.x[ti * t.x_stride ..][0..cols];
+                        var a0: V8 = @splat(0.0);
+                        var a0b: V8 = @splat(0.0);
+                        var a1: V8 = @splat(0.0);
+                        var a1b: V8 = @splat(0.0);
+                        var a2: V8 = @splat(0.0);
+                        var a2b: V8 = @splat(0.0);
+                        var a3: V8 = @splat(0.0);
+                        var a3b: V8 = @splat(0.0);
+                        var j: usize = 0;
+                        while (j + 16 <= cols) : (j += 16) {
+                            const xv: V8 = @as(*const [8]f32, @ptrCast(&xr[j])).*;
+                            const xw: V8 = @as(*const [8]f32, @ptrCast(&xr[j + 8])).*;
+                            a0 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[j])).*, a0);
+                            a0b = @mulAdd(V8, xw, @as(*const [8]f32, @ptrCast(&scr[j + 8])).*, a0b);
+                            a1 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[cols + j])).*, a1);
+                            a1b = @mulAdd(V8, xw, @as(*const [8]f32, @ptrCast(&scr[cols + j + 8])).*, a1b);
+                            a2 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[2 * cols + j])).*, a2);
+                            a2b = @mulAdd(V8, xw, @as(*const [8]f32, @ptrCast(&scr[2 * cols + j + 8])).*, a2b);
+                            a3 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[3 * cols + j])).*, a3);
+                            a3b = @mulAdd(V8, xw, @as(*const [8]f32, @ptrCast(&scr[3 * cols + j + 8])).*, a3b);
+                        }
+                        while (j + 8 <= cols) : (j += 8) {
+                            const xv: V8 = @as(*const [8]f32, @ptrCast(&xr[j])).*;
+                            a0 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[j])).*, a0);
+                            a1 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[cols + j])).*, a1);
+                            a2 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[2 * cols + j])).*, a2);
+                            a3 = @mulAdd(V8, xv, @as(*const [8]f32, @ptrCast(&scr[3 * cols + j])).*, a3);
+                        }
+                        const orow = t.out[ti * t.out_stride + row ..];
+                        orow[0] = @reduce(.Add, a0 + a0b);
+                        orow[1] = @reduce(.Add, a1 + a1b);
+                        orow[2] = @reduce(.Add, a2 + a2b);
+                        orow[3] = @reduce(.Add, a3 + a3b);
+                    }
+                } else {
+                    for (0..t.n_tokens) |ti| {
+                        const xr = t.x[ti * t.x_stride ..][0..cols];
+                        const orow = t.out[ti * t.out_stride + row ..];
+                        r = 0;
+                        while (r < rb) : (r += 1) {
+                            orow[r] = dotF32(scr[r * cols ..][0..cols], xr, cols);
+                        }
                     }
                 }
             }
@@ -265,7 +318,8 @@ fn batchF32(comptime deq: RowDeqFn, ctx: *c.Context, out: []f32, out_stride: usi
     const T = BatchF32Task(deq);
     const cols = qw.cols;
     const scratch = hyper.workerScratch(cols) orelse return false;
-    var task = T{ .out = out, .out_stride = out_stride, .x = x, .x_stride = x_stride, .n_tokens = n_tokens, .base = ggu[qw.data_offset..], .cols = cols, .row_size = qw.row_size, .scratch = scratch };
+    var counter = std.atomic.Value(usize).init(0);
+    var task = T{ .out = out, .out_stride = out_stride, .x = x, .x_stride = x_stride, .n_tokens = n_tokens, .base = ggu[qw.data_offset..], .cols = cols, .row_size = qw.row_size, .rows_total = qw.rows, .next = &counter, .scratch = scratch };
     hyper.init(ctx.n_threads);
     if (hyper.run(T, qw.rows, T.work, &task)) return true;
     T.work(&task, 0, 0, qw.rows);
