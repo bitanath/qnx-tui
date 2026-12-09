@@ -107,6 +107,11 @@ pub fn setMaxDim(d: usize) void {
     if (d >= 64) g_max_dim = d;
 }
 
+// profiling (FALCON_PROFILE): emb,img,rope,norm,qkv,qkrope,attn,wo,ffnnorm,ffn,out
+pub var g_prof: [12]u64 = [12]u64{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+pub var g_dec_ns: u64 = 0;
+pub var g_dec_steps: u64 = 0;
+
 
 fn metaU32(gguf: *c.GGUFMetadata, name: []const u8, comptime def: usize) usize {
     return @intFromFloat(gguf.number_meta.get(name) orelse @as(f64, @floatFromInt(def)));
@@ -475,13 +480,16 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
     const pos0 = f.s.pos;
     const total = pos0 + L;
 
+    var _t = c.nowNs();
     for (0..L) |t| {
         dm.dequantizeRow(ctx, f.s.h[t * dim ..][0..dim], f.w.token_emb.data_offset + @as(usize, @intCast(tokens[t])) * f.w.token_emb.row_size, dim, f.w.token_emb.quant_type);
     }
+    g_prof[0] += c.nowNs() - _t;
 
     const NI0 = 1 + cfg.image_reg_ids.len;
     var img_end_idx: usize = 0;
     if (pixel) |p| {
+        _t = c.nowNs();
         const pw = p.tw / cfg.patch;
         const phh = p.th / cfg.patch;
         img_end_idx = NI0 + pw * phh;
@@ -503,11 +511,13 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
                 pi += 1;
             }
         }
+        g_prof[1] += c.nowNs() - _t;
     }
 
     if (coord_xy) |xy| injectFourier(ctx, f, tokens, xy, cfg.coord_token_id, .coord);
     if (size_hw) |hw| injectFourier(ctx, f, tokens, hw, cfg.size_token_id, .size);
 
+    _t = c.nowNs();
     for (0..L) |t| {
         const p: f32 = @floatFromInt(pos_t[t]);
         for (0..nf) |i| {
@@ -516,20 +526,27 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             f.s.rope_sin[t * nf + i] = @sin(ang);
         }
     }
+    g_prof[2] += c.nowNs() - _t;
 
     for (0..cfg.n_layers) |layer| {
         @memcpy(f.cur_sinks, f.w.layers[layer].sinks);
 
+        _t = c.nowNs();
         for (0..L) |t| {
             const hh = f.s.h[t * dim ..][0..dim];
             const xr = f.s.xr[t * dim ..][0..dim];
             @memcpy(xr, hh);
             rmsNormNW(xr, dim, eps);
         }
+        g_prof[3] += c.nowNs() - _t;
+
+        _t = c.nowNs();
         matmulQuantedBatch(ctx, f.s.qkv, qkv_dim, f.s.xr, dim, L, f.w.layers[layer].wqkv);
+        g_prof[4] += c.nowNs() - _t;
 
         const layer_k = f.s.kcache[layer * f.s.cap * kvdim ..];
         const layer_v = f.s.vcache[layer * f.s.cap * kvdim ..];
+        _t = c.nowNs();
         for (0..L) |t| {
             const base = t * qkv_dim;
             const q = f.s.qkv[base..][0..qdim];
@@ -572,29 +589,37 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             }
             @memcpy(f.s.q[t * qdim ..][0..qdim], q);
         }
+        g_prof[5] += c.nowNs() - _t;
 
         var qcounter = std.atomic.Value(usize).init(0);
         var job = AttnJob{ .f = f, .layer = layer, .L = L, .pos0 = pos0, .is_prefill = is_prefill, .img_end_idx = img_end_idx, .next = &qcounter };
+        _t = c.nowNs();
         hyper.init(ctx.n_threads);
         if (!hyper.run(AttnJob, L, AttnJob.work, &job)) AttnJob.work(&job, 0, 0, L);
+        g_prof[6] += c.nowNs() - _t;
 
+        _t = c.nowNs();
         matmulQuantedBatch(ctx, f.s.proj, dim, f.s.att_out, qdim, L, f.w.layers[layer].wo);
         for (0..L) |t| {
             const a = f.s.h[t * dim ..][0..dim];
             const b = f.s.proj[t * dim ..][0..dim];
             for (0..dim) |i| a[i] += b[i];
         }
+        g_prof[7] += c.nowNs() - _t;
 
+        _t = c.nowNs();
         for (0..L) |t| {
             const hh = f.s.h[t * dim ..][0..dim];
             const xr = f.s.xr[t * dim ..][0..dim];
             @memcpy(xr, hh);
             rmsNormNW(xr, dim, eps);
         }
+        g_prof[8] += c.nowNs() - _t;
 
         // Batched: dequantize each w13 row once for all tokens; the SwiGLU gate is
         // computed in place in the first ffn lanes of each token's w13 output, then
         // w2 consumes that (att_out is free here, so it holds the w2 output).
+        _t = c.nowNs();
         matmulQuantedBatch(ctx, f.s.proj, 2 * ffn, f.s.xr, dim, L, f.w.layers[layer].w13);
         for (0..L) |t| {
             const p2 = f.s.proj[t * (2 * ffn) ..][0 .. 2 * ffn];
@@ -611,14 +636,17 @@ fn forward(f: *F, ctx: *c.Context, tokens: []const i32, is_prefill: bool, coord_
             const b = f.s.att_out[t * dim ..][0..dim];
             for (0..dim) |i| a[i] += b[i];
         }
+        g_prof[9] += c.nowNs() - _t;
     }
 
     f.s.pos = total;
     f.last_h = (L - 1) * dim;
     if (want_logits) {
         const last = f.last_h;
+        _t = c.nowNs();
         rmsNormW(f.s.h[last..][0..dim], f.w.final_norm, dim, cfg.eps);
-        matmulQuanted(ctx, f.s.logits[0..cfg.vocab], f.s.h[last..][0..dim], f.w.output);
+        matmulQuantedBatch(ctx, f.s.logits, 1, f.s.h[last..], dim, 1, f.w.output);
+        g_prof[10] += c.nowNs() - _t;
     }
 }
 
@@ -952,7 +980,9 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     }
 
     f.s.pos = 0;
+    const _tp = c.nowNs();
     forward(f, ctx, tokens, true, null, null, pre, pos_t, pos_hw, true);
+    g_prof[11] += c.nowNs() - _tp;
     f.cur_pos_t = pos_t[L - 1];
     f.last_tok = @intCast(argmax(f.s.logits[0..cfg.vocab]));
 
@@ -965,6 +995,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     var ended_stop = false;
     var steps: usize = 0;
 
+    const _td = c.nowNs();
     while (!stopped and steps < max_new) : (steps += 1) {
         const tok = f.last_tok;
         const hneg = f.s.h[f.last_h..][0..cfg.dim];
@@ -1009,6 +1040,19 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
         forward(f, ctx, &single, false, cptr, sptr, null, &pdec, null, true);
         f.last_tok = @intCast(argmax(f.s.logits[0..cfg.vocab]));
         if (f.s.pos >= f.s.cap - 1) break;
+    }
+    g_dec_ns += c.nowNs() - _td;
+    g_dec_steps += steps;
+    if (std.c.getenv("FALCON_PROFILE") != null) {
+        std.debug.print("prof ms: emb={d} img={d} rope={d} norm={d} qkv={d} qkrope={d} attn={d} wo={d} ffnnorm={d} ffn={d} out={d} pre={d} | dec={d}/{d}steps\n", .{
+            g_prof[0] / 1_000_000, g_prof[1] / 1_000_000, g_prof[2] / 1_000_000, g_prof[3] / 1_000_000,
+            g_prof[4] / 1_000_000, g_prof[5] / 1_000_000, g_prof[6] / 1_000_000, g_prof[7] / 1_000_000,
+            g_prof[8] / 1_000_000, g_prof[9] / 1_000_000, g_prof[10] / 1_000_000, g_prof[11] / 1_000_000,
+            g_dec_ns / 1_000_000, g_dec_steps,
+        });
+        g_prof = [12]u64{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        g_dec_ns = 0;
+        g_dec_steps = 0;
     }
     // A genuine detection ends with the model's stop token (eos or end-of-query). The
     // open-vocab detector running away on a frame where the query is absent ("scan")

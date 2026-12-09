@@ -333,7 +333,9 @@ pub fn matmulQuantizedBatch(ctx: *c.Context, out: []f32, out_stride: usize, x: [
     if (n_tokens == 0) return;
     const rows = qw.rows;
     const cols = qw.cols;
-    if (n_tokens > 1) {
+    // Parallelize over rows even for a single token (the decode path): the L=1
+    // matmuls used to fall through to the single-threaded dotRows loop.
+    if (n_tokens >= 1) {
         const ok = switch (qw.quant_type) {
             .Byte => batchF32(deqByteRowF32, ctx, out, out_stride, x, x_stride, n_tokens, qw),
             .F16 => batchF32(deqF16RowF32, ctx, out, out_stride, x, x_stride, n_tokens, qw),
