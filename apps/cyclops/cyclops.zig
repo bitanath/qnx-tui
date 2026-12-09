@@ -344,9 +344,10 @@ var g_engine_lock: std.atomic.Mutex = .unlocked;
 const TRK_SCALE = 4; // tracker runs on a 1/4-res grayscale
 const TRK_MAX = 64;
 const TRK_PATCH_MAX = 40; // max template edge, in TRK_SCALE px
-const TRK_ACQ_FRAMES = 24; // wide acquisition search for this many frames after a (re)lock
-const TRK_R_LOCK: isize = 5;
-const TRK_R_ACQ: isize = 18;
+const TRK_R_FULL: isize = 80; // first frame after a (re)lock: search (almost) the whole frame
+const TRK_MID_FRAMES = 16; // then a moderate window for a bit...
+const TRK_R_MID: isize = 14;
+const TRK_R_LOCK: isize = 5; // ...then a tight window once locked
 
 const Track = struct {
     x: f32 = 0,
@@ -637,7 +638,7 @@ fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
         const py: f32 = std.math.clamp((t.y + t.vy) * ghf, halfh, ghf - halfh);
         const ccx: isize = @intFromFloat(px);
         const ccy: isize = @intFromFloat(py);
-        const R: isize = if (t.age < TRK_ACQ_FRAMES) TRK_R_ACQ else TRK_R_LOCK;
+        const R: isize = if (t.age == 0) TRK_R_FULL else if (t.age < TRK_MID_FRAMES) TRK_R_MID else TRK_R_LOCK;
         var best: u32 = 0xffff_ffff;
         var bx: isize = ccx;
         var by: isize = ccy;

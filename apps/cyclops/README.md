@@ -40,14 +40,23 @@ virtual camera (file_camera MOV) ────┘                                
   image tokens from ~897 to ~465 (the O(L²) attention dominates a frame) for ~1.9×. The
   engine's own default stays 1024 (reference behavior); below ~448 the car detection
   degrades — the engine floors the shorter side at 256.
-- **Cadence & speed:** the main loop runs the detector on every camera frame
-  (`infer_every = 1`); the engine is the only pacing. A frame is dominated by the 0.6B
-  model's dense GEMM + attention (~330 GMAC), which already runs at the CPU's f32 FMA
-  ceiling (a single P-core sustains ~20 GMAC/s; the kernel matches it). The hot GEMM is
-  4-row × **2-token** register-blocked so each dequantized weight vector feeds two tokens
-  (~10% over 1 token, bit-identical output); the image projector is a single batched
-  GEMM, and Q/K RMSNorm+temporal/golden rope run as a parallel job. The single-token
-  (decode) path also routes through the batched row-parallel GEMM.
+- **Cadence & speed:** detection runs on a **worker thread**, so the window keeps
+  rendering at the camera rate while the ~1.8s detect runs off the main loop; a frame is
+  dominated by the 0.6B model's dense GEMM + attention (~330 GMAC), which already runs at
+  the CPU's f32 FMA ceiling (a single P-core sustains ~20 GMAC/s; the kernel matches it).
+  The hot GEMM is 4-row × **2-token** register-blocked so each dequantized weight vector
+  feeds two tokens (~10% over 1 token, bit-identical output); the image projector is a
+  single batched GEMM, and Q/K RMSNorm+temporal/golden rope run as a parallel job. The
+  single-token (decode) path also routes through the batched row-parallel GEMM. The
+  engine's worker pool is a process-wide singleton, so the detector and the LFM parse are
+  serialized by a lock.
+- **Box tracking:** because a detection is ~1.8s old by the time it lands, a cheap
+  per-frame **template-match tracker** keeps each box on its object: predict with
+  velocity, best-SAD search in a 1/4-res grayscale frame (wide window on the first frame
+  after a lock, tight once locked), EMA-smooth. Templates come from the anchor frame (the
+  one the detector ran on).
+- **Clearing:** typing `clear` / `remove boxes` / `clear tracking` (or any instruction the
+  LFM maps to `action: "clear"`) stops detection and drops the boxes.
 
 ## UI
 
