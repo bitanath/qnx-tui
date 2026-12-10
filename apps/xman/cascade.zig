@@ -309,7 +309,7 @@ pub const Answer = struct {
     command_confidence: f32 = 0,
     option_confidence: f32 = 0,
     need_option: f32 = 0,
-    passes: usize = 0,
+    calls: usize = 0,
     literal: bool = false,
 };
 
@@ -326,6 +326,7 @@ pub fn ask(handle: Handle, db_bytes: []const u8, question: []const u8, debug: bo
 
     //MARK: - stage 1: command vs help
     const p_cmd = try noul(handle, a, q, "Does the user want to run a command to accomplish a task, or do they only want information or help about a utility?", "Run a command to accomplish the task", "Only explain a utility or show its help");
+    ans.calls += 1;
 
     //MARK: - stage 2: which command. A literal utility-name mention wins; else a shortlist feeds GLiDE.
     var question_lower_buf = a.alloc(u8, q.len) catch return Error.DecisionFailed;
@@ -362,7 +363,7 @@ pub fn ask(handle: Handle, db_bytes: []const u8, question: []const u8, debug: bo
         }
         const r2 = try route(handle, a, q, "Which QNX utility should handle this request?", cand.items);
         ans.command_confidence = r2.prob;
-        ans.passes = r2.passes;
+        ans.calls += r2.passes;
         page = findPage(&db, cand.items[r2.idx].key) orelse return Error.BadDb;
     }
     ans.page = page.name;
@@ -378,6 +379,7 @@ pub fn ask(handle: Handle, db_bytes: []const u8, question: []const u8, debug: bo
     var instr_buf: [160]u8 = undefined;
     const instr = std.fmt.bufPrint(&instr_buf, "Does this request need a specific option of `{s}`, or is the default invocation enough?", .{page.name}) catch "Does this request need a specific option?";
     const p_opt = try noul(handle, a, q, instr, "A specific option is required", "The default invocation is enough");
+    ans.calls += 1;
     ans.need_option = p_opt;
 
     if (p_opt >= 0.5 and page.options.len > 0) {
@@ -388,7 +390,7 @@ pub fn ask(handle: Handle, db_bytes: []const u8, question: []const u8, debug: bo
         const oinstr = std.fmt.bufPrint(&oinstr_buf, "Which option of `{s}` does this request need?", .{page.name}) catch "Which option does this request need?";
         const r4 = try route(handle, a, q, oinstr, oc.items);
         ans.option_confidence = r4.prob;
-        ans.passes += r4.passes;
+        ans.calls += r4.passes;
         if (!std.mem.eql(u8, oc.items[r4.idx].key, DEFAULT_KEY) and r4.prob >= LOW_CONF) {
             ans.option = findOption(page, oc.items[r4.idx].key) orelse ans.option;
         }
@@ -461,8 +463,8 @@ fn diagnostics(out: *std.ArrayList(u8), a: std.mem.Allocator, ans: *const Answer
     out.appendSlice(a, ans.page) catch {};
     outStr(out, a, " conf=");
     w.f(out, a, "{d:.3}", .{ans.command_confidence});
-    outStr(out, a, " passes=");
-    w.f(out, a, "{d}", .{ans.passes});
+    outStr(out, a, " calls=");
+    w.f(out, a, "{d}", .{ans.calls});
     if (ans.literal) outStr(out, a, " | literal");
     if (ans.kind == .command) {
         outStr(out, a, " | need-option P(true)=");
