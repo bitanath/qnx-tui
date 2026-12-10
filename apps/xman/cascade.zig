@@ -7,7 +7,7 @@ const Handle = @typeInfo(@TypeOf(e.model_decision)).@"fn".param_types[0].?;
 //   2. which command                   (choice, chunked + confirmed)
 //   3. does the request need an option  (noul)
 //   4. which option                    (choice, chunked + confirmed)
-const CHUNK: usize = 16;
+const CHUNK: usize = 24;
 const HINT_CAP: usize = 96;
 const TOPN: usize = 24;
 const LOW_CONF: f32 = 0.50;
@@ -160,7 +160,7 @@ fn buildReq(a: std.mem.Allocator, state: []const u8, kind: []const u8, instructi
         appendEsc(&b, a, p.desc);
         b.append(a, '"') catch return Error.DecisionFailed;
     }
-    b.appendSlice(a, "}}}}}") catch return Error.DecisionFailed;
+    b.appendSlice(a, "}}}}") catch return Error.DecisionFailed;
     return a.dupeSentinel(u8, b.items, 0) catch return Error.DecisionFailed;
 }
 
