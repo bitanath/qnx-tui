@@ -1,15 +1,13 @@
 #!/bin/bash
 #
-# desktop.sh / run-hvf-gl.sh — ONE command to bring up the full QNX Everywhere
-# desktop on macOS: QEMU + HVF (native CPU) + virtio-gpu-gl (real GL compositor),
-# served (mouse + keyboard) over VNC.
+# desktop.sh / run-hvf-gl.sh — ONE command to ~~rule them all~~ bring up the full QNX Everywhere
+# desktop on macOS: QEMU + HVF (native CPU) + virtio-gpu-gl (real GL compositor) -> we patched it all in mfer
 #
-#   bash scripts/desktop.sh          (repo)     or
+#   bash tests/desktop.sh          (repo)     or
 #   bash ~/.qnx/qnx-env/desktop-build/run-hvf-gl.sh
 #   open vnc://localhost:5900        (password: qnx)
 #
-# Self-contained: it pulls the bundled GL QEMU + guest images from GHCR on first
-# run (multi-GB), then boots. Safe to re-run (idempotent).
+# Self-contained: it pulls the bundled GL QEMU + guest images from GHCR on first run (10+ GB), then boots. Safe to re-run (idempotent).
 #
 set -u
 
@@ -35,8 +33,6 @@ guest() { $SSH "$@"; }
 say()   { printf '\033[1;31m==>\033[0m %s\n' "$*"; }
 die()   { echo "error: $*" >&2; exit 1; }
 
-# ---------------------------------------------------------------------------
-# 1. ensure the bundled GL QEMU + guest images are present (pull from GHCR)
 ensure_artifact() {
   if [ -x "$QEMU" ] && [ -d "$QEMU_LIB" ] \
      && [ -f "$WORK/disk-qemu" ] && [ -f "$WORK/ifs-jv-net.bin" ] && [ -f "$WORK/qemu-virt.bios" ]; then
@@ -46,8 +42,8 @@ ensure_artifact() {
   say "Pulling $REGISTRY:$TAG  (multi-GB, first run only)"
   local stage="$QNX_ROOT/cache/qemu-bundle"
   mkdir -p "$stage"
-  [ -f "$SCRIPT_DIR/pull-qemu-bundle.py" ] || die "missing $SCRIPT_DIR/pull-qemu-bundle.py"
-  python3 "$SCRIPT_DIR/pull-qemu-bundle.py" "$REGISTRY:$TAG" "$stage" || {
+  [ -f "$SCRIPT_DIR/../scripts/pull-qemu-bundle.py" ] || die "missing $SCRIPT_DIR/../scripts/pull-qemu-bundle.py"
+  python3 "$SCRIPT_DIR/../scripts/pull-qemu-bundle.py" "$REGISTRY:$TAG" "$stage" || {
     die "resumable bundle pull failed; partial verified ranges are retained at $stage — rerun to resume"
   }
   ( cd "$stage" && shasum -a 256 -c manifest.sha256 ) || die "checksum failed"

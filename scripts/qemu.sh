@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+source "$(cd "$(dirname "$0")/.." && pwd)/tests/lib.sh"
 
 # qemu.sh — build (or publish) the patched, self-contained GL QEMU.
 #
-# The desktop uses QEMU + HVF + virtio-gpu-gl (real GL). build.sh / desktop.sh
-# pull the ready-made bundle from GHCR; normal users never need this script.
-# It rebuilds the whole GL stack from source and can republish the bundle.
+# The desktop uses QEMU + HVF + virtio-gpu-gl (real GL). build.sh / tests/desktop.sh to pull the ready-made bundle from GHCR
+# Users never need this script. It rebuilds the whole GL stack from source so we can republish the bundle.
 #
-#   ./scripts/qemu.sh             build  -> $QNX_ROOT/qemu/bin/qemu-system-aarch64 (+ lib/)
-#   ./scripts/qemu.sh --publish   push the bundle to GHCR (needs oras)
-#
-# Build needs: brew install meson ninja glib pixman libslirp gettext pcre2
-#              (Mesa for the runtime EGL/GL — bundled at publish time)
+#   ./scripts/qemu.sh             build  -> $QNX_ROOT/qemu/bin/qemu-system-aarch64 (+ lib/) and use --publish to push to GHCR
+# 
+# Deps soo many deps: brew install meson mesa ninja glib pixman libslirp gettext pcre2 (Mesa for the runtime EGL/GL — bundled at publish time)
+#              
 
 usage() {
   cat <<'USAGE'

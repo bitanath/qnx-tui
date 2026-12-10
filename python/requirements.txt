@@ -1,5 +1,7 @@
-# Python tooling for qnx-tui (dataset build + Hugging Face push).
-# Install into the local venv only:  ./python/bootstrap.sh
-# Never `pip install` these globally.
-datasets
-huggingface_hub
+# Python tooling for qnx-tui (conversion + Falcon reference).
+# Pinned to the validated versions. Install into the local venv only.
+torch==2.15.0
+numpy==2.5.5
+pillow==13.0.0
+regex==2026.12.6
+safetensors==0.8.0

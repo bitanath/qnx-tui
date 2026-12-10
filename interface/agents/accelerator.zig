@@ -292,9 +292,7 @@ pub fn free(handle: ?*Session) void {
 
 const QNX_STACK: usize = 32 * 1024 * 1024;
 
-// QNX has no <sys/sysctl.h> `sysctlbyname`, which is what Zig's PosixThreadImpl
-// falls back to for an unknown OS — so std.Thread.getCpuCount() errors there and
-// any `catch 4` silently halves the pool on an 8-core target. Ask sysconf instead.
+// XXX QNX has no <sys/sysctl.h> `sysctlbyname`, which is what Zig's PosixThreadImpl falls back to for an unknown OS — so std.Thread.getCpuCount() errors there and any `catch 4` silently halves the pool on an 8-core target. Ask sysconf instead.
 const _SC_NPROCESSORS_ONLN: c_int = 91; // QNX <confname.h>
 extern "c" fn sysconf(name: c_int) c_long;
 
@@ -550,9 +548,8 @@ comptime {
     std.debug.assert(@sizeOf(Trailer) == 80);
 }
 
-// v2 trailer: a small named table so one executable can carry several models
-// (e.g. cyclops bakes an LLM for intent parsing *and* Falcon for detection).
-// Appended by scripts/build.sh's bake_multi; keep this layout in sync with it.
+// FIXME new v2 trailer so one executable can carry several models (cyclops baking LLM for intent parsing + VLM for detect)
+// Appended by scripts/build.sh's bake_multi; keep this layout in sync with it
 pub const MAGIC2 = "ELTHBLB2";
 pub const VERSION2: u32 = 2;
 pub const NAME_MAX: usize = 16;
@@ -598,10 +595,6 @@ fn cachePut(name: []const u8, blob: ?[]const u8) void {
     g_cache_n += 1;
 }
 
-/// Load the model blob for `name`. An empty name means the default/sole model.
-/// Resolution order:
-///   1. $QNX_AGENT_MODEL_<NAME> (or $QNX_AGENT_MODEL for the default) -> that file
-///   2. the executable's own appended ELTHBLOB v2 table (by name), else a v1 trailer
 pub fn loadNamed(name: []const u8) ?[]const u8 {
     if (cacheGet(name)) |blob| return blob;
     const blob = fromEnvName(name) orelse fromHostNamed(name);
@@ -643,7 +636,7 @@ fn fromHostNamed(name: []const u8) ?[]const u8 {
 
     const size = fileSize(fd) orelse return null;
 
-    // v2: named table of appended blobs.
+    //FIXME v2: named table of appended blobs to support multi model witchery
     if (size >= @sizeOf(Trailer2)) {
         var t2: Trailer2 = undefined;
         if (preadExact(fd, std.mem.asBytes(&t2), size - @sizeOf(Trailer2))) {
@@ -669,7 +662,7 @@ fn fromHostNamed(name: []const u8) ?[]const u8 {
         }
     }
 
-    // v1: a single trailer at EOF (only meaningful for the default model).
+    //MARK: - v1: a single trailer at EOF (only meaningful for the default model).
     if (size < @sizeOf(Trailer)) return null;
     var trailer: Trailer = undefined;
     if (!preadExact(fd, std.mem.asBytes(&trailer), size - @sizeOf(Trailer))) return null;
@@ -681,10 +674,9 @@ fn fromHostNamed(name: []const u8) ?[]const u8 {
 }
 
 extern "c" fn posix_madvise(addr: [*]u8, length: usize, advice: c_int) c_int;
-const POSIX_MADV_WILLNEED: c_int = 3; // QNX <sys/mman.h>; libc exports posix_madvise (there is no plain madvise)
+const POSIX_MADV_WILLNEED: c_int = 3; //NOTE QNX does <sys/mman.h>
 
-/// Ask the kernel to fault the mapped blob in up front, so generation does not
-/// stall on page-ins later. Best-effort; disable with QNX_TUI_PREFAULT=0.
+//TODO Ask the kernel to fault the mapped blob in up front, so generation does not stall on page-ins later... as is best-effort disable with QNX_TUI_PREFAULT=0.
 fn prefault(mapped: []const u8) void {
     if (std.c.getenv("QNX_TUI_PREFAULT")) |v| {
         if (v[0] == '0') return;

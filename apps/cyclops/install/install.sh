@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# install.sh — deploy cyclops to the running QNX desktop guest and bring up the
-# virtual camera. Idempotent.
+# install.sh — deploy cyclops to the running QNX desktop guest and bring up the virtual camera. Idempotent.
 #
-#   * cyclops binary + the virtual-camera MOV + the one desktop icon
-#   * the QNX Sensor Framework (this guest image doesn't ship it): the sf/mm
-#     APKs from repo.oss.qnx.com, plus sensor/resarb from the desktop SDP
-#   * the sensor service pointed at the file_camera MOV
+#   * cyclops binary + the virtual-camera MOV + the desktop icon + the QNX Sensor Framework->the sf/mm APKs from repo.oss.qnx.com, plus sensor/resarb from the desktop SDP
 #
-#   Assumes ./scripts/build.sh --app cyclops produced interface/build/bin/cyclops_aarch64le,
-#   the guest desktop is up (scripts/desktop.sh), and python/vcam.mov exists
-#   (build it: apps/cyclops/vcam.sh <clip>).
+#   Assumes ./scripts/build.sh --app cyclops produced interface/build/bin/cyclops_aarch64le for this board + desktop.sh run + python vcam.mov (point qnx vcam to this)
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -36,7 +31,6 @@ qnx-mm-playback-streaming qnx-mm-codec-sw qnx-mm-encode-raw-container qnx-mm-enc
 
 say() { printf '== %s\n' "$*"; }
 
-# ---------------------------------------------------------------------------
 say "deploying cyclops binary + virtual camera"
 $SSH "mkdir -p /data/qnxgui/icons /data/qnxgui/desktop_files '$CAMROLL'"
 $SCP "$BIN" root@127.0.0.1:/data/qnxgui/cyclops
@@ -45,17 +39,14 @@ $SSH "chown 521:521 '$CAMROLL' 2>/dev/null; chmod 2775 '$CAMROLL' 2>/dev/null; t
 $SCP "$VCAM" root@127.0.0.1:"$FEED"
 $SSH "chown 521:521 '$FEED' 2>/dev/null; true"
 
-# ---------------------------------------------------------------------------
 say "installing the one desktop icon"
 $SCP "$HERE/desktop.conf" root@127.0.0.1:/data/qnxgui/desktop_files/desktop.conf
 $SCP "$HERE/cyclops.desktop" root@127.0.0.1:/data/qnxgui/desktop_files/cyclops.desktop
-[ -f "$HERE/cyclops_large.png" ] && $SCP "$HERE/cyclops_large.png" root@127.0.0.1:/data/qnxgui/icons/cyclops_large.png
+[ -f "$HERE/cyclops_icon.png" ] && $SCP "$HERE/cyclops_icon.png" root@127.0.0.1:/data/qnxgui/icons/cyclops_icon.png
 $SSH 'cp /system/etc/desktop_files/terminal.desktop /data/qnxgui/desktop_files/ 2>/dev/null; cp /system/etc/desktop_files/gears.desktop /data/qnxgui/desktop_files/ 2>/dev/null; true'
 
-# ---------------------------------------------------------------------------
-# Sensor Framework: this guest image doesn't include it, so fetch the sf/mm
-# APKs (public repo), extract the runtime libs, and deploy them with the
-# sensor/resarb binaries from the desktop SDP.
+# HACK big hack to make this shiiii run
+# Guest image doesn't include sensors, so fetch the sf/mm APKs (public repo), extract the runtime libs, and deploy them with the sensor/resarb binaries from the desktop SDP
 say "ensuring the Sensor Framework is on the guest"
 if ! $SSH 'test -x /data/qnxgui/bin/sensor' >/dev/null 2>&1; then
   stage="$QNX_ROOT/cache/sf-stage"
@@ -71,24 +62,23 @@ if ! $SSH 'test -x /data/qnxgui/bin/sensor' >/dev/null 2>&1; then
   for d in "$stage"/qnx-sf-* "$stage"/qnx-mm-*; do
     [ -d "$d/usr/lib" ] && cp -a "$d/usr/lib/." "$tree/usr/lib/" 2>/dev/null || true
   done
-  # The APK's sensor binary (qnx-sf-base-utils) matches the APK libs; put it in bin/.
+  # FIXME The APK's sensor binary (qnx-sf-base-utils) matches the APK libs so we put it in bin/
   [ -f "$tree/usr/bin/sensor" ] && cp "$tree/usr/bin/sensor" "$tree/bin/sensor"
   cp "$SDP/bin/resarb" "$tree/bin/resarb"
-  # strip macOS AppleDouble junk before shipping (the AOI dir scan chokes on it)
+  # TODO strip macOS AppleDouble junk before shipping (the AOI dir scan chokes on it)
   find "$tree" -name '._*' -delete 2>/dev/null || true
   tar czf "$stage/tree.tgz" -C "$tree" bin usr
   $SCP "$stage/tree.tgz" root@127.0.0.1:/tmp/sf.tgz >/dev/null
   $SSH 'mkdir -p /data/qnxgui && cd /data/qnxgui && tar xzf /tmp/sf.tgz && chmod +x /data/qnxgui/bin/sensor /data/qnxgui/bin/resarb'
   $SSH 'cd /data/qnxgui/usr/lib; for l in *.so.*; do ln -sf "$l" "${l%.so.*}.so" 2>/dev/null; done; true'
-  # mmedia plugins live under usr/lib/dll/mmedia; make the AOI config point there
+  # TODO mmedia plugins live under usr/lib/dll/mmedia make the AOI config point there
   $SSH 'mkdir -p /data/qnxgui/etc/aoi && printf "# AOI config for the file_camera video decode\ndir = \"/data/qnxgui/usr/lib/dll/mmedia\"\nglobalholds = 1\n" > /data/qnxgui/etc/aoi/libcamapi_video.conf && cp /data/qnxgui/etc/aoi/libcamapi_video.conf /data/qnxgui/etc/aoi/default.conf'
 else
   echo "   already present"
 fi
-# The sensor picks its platform from the board name; without it, getPlatform() fails.
-$SSH 'getconf MACHINE 2>/dev/null | grep -qv undefined || setconf machine qemu; true'
 
-# ---------------------------------------------------------------------------
+$SSH 'getconf MACHINE 2>/dev/null | grep -qv undefined || setconf machine qemu; true' #FIXME The sensor picks platform from the board name without which getPlatform() fails.
+
 say "starting resarb + sensor with the virtual camera (after Screen)"
 $SSH '
   export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
@@ -101,7 +91,6 @@ $SSH '
   if [ -e /dev/sensor/camera2 ]; then echo "   sensor: UP (file_camera /dev/sensor/camera2)"; else echo "   sensor: FAILED (see /data/qnxgui/sensor.log + slog2info)"; fi
 '
 
-# ---------------------------------------------------------------------------
 say "relaunching the home screen from our desktop_files"
 $SSH 'export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
       export LD_PRELOAD=/proc/boot/libm.so.3

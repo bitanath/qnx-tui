@@ -403,6 +403,14 @@ pub export fn model_decision(handle: ?*Model, request_json: [*:0]const u8, out_p
     return @intCast(n);
 }
 
+/// Fetch an appended/overridden blob by name (see accelerator.loadNamed). xman
+/// ships its command database as the `cmds` blob and reads it through here.
+pub export fn model_blob(name: [*:0]const u8, out_len: *usize) ?[*]const u8 {
+    const blob = stream.loadNamed(std.mem.sliceTo(name, 0)) orelse return null;
+    out_len.* = blob.len;
+    return blob.ptr;
+}
+
 pub const QuestionResult = struct {
     name: []const u8,
     keys: []const []const u8,

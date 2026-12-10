@@ -2,17 +2,17 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-source "$(cd "$(dirname "$0")" && pwd)/lib.sh"
+source "$(cd "$(dirname "$0")/.." && pwd)/tests/lib.sh"
 
-usage() { printf 'usage: %s [--app xman] [--model LFM|GLiDE] [--clean]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s [--app xman] [--model LFM] [--clean]\n' "$0" >&2; exit 2; }
 
 APP_NAMES=(xman cyclops)
-app_model() { case "$1" in xman) printf 'LFM' ;; cyclops) printf 'FALCON' ;; *) printf 'LFM' ;; esac; }
+app_model() { case "$1" in xman) printf 'GLIDE2B' ;; cyclops) printf 'FALCON' ;; *) printf 'LFM' ;; esac; }
 
 model_fields() {
   case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
     LFM)      printf 'LFM LFM3-1.7B-Q5_K_M.gguf' ;;
-    GLIDE)    printf 'GLiDE GLiDE-0.8B-Q5_K_M.gguf' ;;
+    GLIDE2B)  printf 'GLiDE-2B GLiDE-2B-Q5_K_M.gguf' ;;
     FALCON)   printf 'FALCON Falcon-Perception-0.6B-F16.gguf' ;;
     *) return 1 ;;
   esac
@@ -35,13 +35,13 @@ while [ $# -gt 0 ]; do
       cat <<'USAGE'
 qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
 
-  ./scripts/build.sh [--app xman] [--model LFM|GLiDE] [--clean]
+  ./scripts/build.sh [--app xman] [--model LFM] [--clean]
 
 Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (xman).
 Each gets its OWN GGUF **baked into the executable**:
 
   qnx-tui  framework smoke test          --model (default LFM)
-  xman     documents + logs + --ask      LFM3-1.7B
+  xman     view text/documents + command lookup   GLiDE-2B
 
 `--app NAME` builds only that app (and skips the framework binary); `--model` overrides
 the framework binary's model only — the apps keep their fixed models. Neither flag
@@ -61,8 +61,8 @@ Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final li
 `--clean` removes the generated artifacts (interface/build except model.zig, libraries/zig-lib,
 the uucode tables) and exits.
 
-This only produces the binaries; it does not touch the guest. ./tests/run.sh boots the
-target and deploys as needed, then runs.
+This only produces the binaries; it does not touch the guest. ./tests/desktop.sh boots the
+QNX desktop on QEMU and prints the VNC link.
 USAGE
       exit 0 ;;
     *) usage ;;
@@ -74,8 +74,8 @@ for a in "${APPS[@]}"; do
 done
 
 case "$(printf '%s' "$MODEL" | tr '[:lower:]' '[:upper:]')" in
-  LFM) MODEL="LFM" ;; GLIDE) MODEL="GLiDE" ;;
-  *) printf 'error: --model takes LFM or GLiDE (got %s)\n' "$MODEL" >&2; usage ;;
+  LFM) MODEL="LFM" ;;
+  *) printf 'error: --model takes LFM (got %s)\n' "$MODEL" >&2; usage ;;
 esac
 read -r MODEL_NAME MODEL_FILE <<<"$(model_fields "$MODEL")"
 
@@ -119,6 +119,13 @@ if [ "$CLEAN" = 1 ]; then
   exit 0
 fi
 
+# Python venv for the optional tooling (created once; the build itself uses system python3).
+[ -x "$ROOT/python/venv/bin/python" ] || {
+  command -v python3 >/dev/null || die "python3 is required to set up python/venv"
+  python3 -m venv "$ROOT/python/venv"
+  "$ROOT/python/venv/bin/pip" install -q -r "$ROOT/python/requirements.txt"
+}
+
 step 1/8 "clean: removing whatever a previous build generated"
 rm -rf "$B/obj" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
 for n in "${APP_NAMES[@]}"; do rm -rf "$B/$n"; done
@@ -151,8 +158,8 @@ for n in "${APPS[@]}"; do
   [ -d "$ROOT/apps/$n/views" ] || continue
   "$B/transpile-ui" --out-dir "$B/$n" --module dsl "$ROOT"/apps/"$n"/views/*.html
 done
-# termcn component examples and the kitchen sink (developer reference + the
-# gallery source). Transpiling them validates the markup against the registry.
+
+# MARK: -termcn component examples and the kitchen sink (developer reference + the gallery source). Transpiling them validates the markup against the registry.
 if compgen -G "$ROOT/apps/examples/*.html" >/dev/null; then
   mkdir -p "$B/examples"
   "$B/transpile-ui" --out-dir "$B/examples" --module dsl \
@@ -201,7 +208,7 @@ TABLE=( --dep width -Mtable_format="$ROOT/interface/library/table_format.zig" )
 STREAM=( -Mstreaming_status="$ROOT/interface/utils/streaming_status.zig" )
 COMPONENTS=( --dep dsl --dep spec --dep streaming_status --dep width --dep table_format \
   -Mcomponents="$ROOT/interface/components/all.zig" )
-SESSION_MODULE=( --dep dsl --dep views --dep theme --dep scene --dep terminal \
+SESSION_MODULE=( --dep dsl --dep scene --dep terminal \
   -Msession="$ROOT/interface/app/session.zig" )
 KITS=( --dep agents --dep llms --dep terminal \
   --dep qnx_tail --dep qnx_slog2 \
@@ -334,10 +341,7 @@ docker exec qnx-qsc bash -c "
 step 7/8 "bake the GGUFs into the executables"
 bake() { # bake <bin-name> <gguf-basename>
   local bin="$B/bin/$1_$ARCH" gguf="$ROOT/$2"
-  if [ ! -f "$gguf" ]; then
-    echo "error: no $2 — run scripts/download.sh first" >&2
-    exit 1
-  fi
+  require_model "$2"
   printf '   %s + %s\n' "$1" "$2"
   python3 - "$bin" "$gguf" <<'PY'
 import os, struct, sys
@@ -369,7 +373,7 @@ bake_multi() { # bake_multi <bin-name> name1 gguf1 [name2 gguf2 ...] -> ELTHBLB2
   local args=()
   while [ $# -ge 2 ]; do
     local gguf="$ROOT/$2"
-    [ -f "$gguf" ] || { echo "error: no $2 — run scripts/download.sh first" >&2; exit 1; }
+    require_model "$2"
     printf '   %s <- %s (as "%s")\n' "$1" "$2" "$1"
     args+=("$1" "$gguf")
     shift 2
@@ -415,12 +419,14 @@ PY
 [ "$BUILD_FRAMEWORK" = 1 ] && bake qnx-tui "$MODEL_FILE"
 for n in "${APPS[@]}"; do
   if [ "$n" = cyclops ]; then
-    # Two models in one binary: the intent-parsing LLM ("lfm") and the detector
-    # ("falcon"). Both can still be overridden per name at runtime via
-    # $QNX_AGENT_MODEL_LFM / $QNX_AGENT_MODEL_FALCON (approach B).
+    # HACK we add TWO llms to the blob markers and load using embedded files zig $QNX_AGENT_MODEL_LFM / $QNX_AGENT_MODEL_FALCON (approach B).
     read -r _ lfmfile <<<"$(model_fields LFM)"
     read -r _ falconfile <<<"$(model_fields FALCON)"
     bake_multi cyclops lfm "$lfmfile" falcon "$falconfile"
+  elif [ "$n" = xman ]; then
+    # HACK GLiDE-2B decision model ("glide") + the command database ("cmds") -> load using embedded files
+    read -r _ amfile <<<"$(model_fields GLIDE2B)"
+    bake_multi xman glide "$amfile" cmds "python/fixtures/dataset_qnx_commands.json"
   else
     read -r _ amfile <<<"$(model_fields "$(app_model "$n")")"
     bake "$n" "$amfile"
@@ -433,5 +439,4 @@ echo "   removed interface/build/obj, libraries/zig-lib, uucode tables"
 ls -l "$B/bin" | awk 'NR>1 {printf "   %8.1f KB  %s\n", $5/1024, $9}'
 echo
 echo "build: OK — binaries in interface/build/bin"
-echo "   ./tests/run.sh              boots the target, deploys, opens a shell"
-echo "   ./tests/run.sh --selftest   boots the target, deploys, runs the tests"
+echo "   ./tests/desktop.sh          boot the QNX desktop on QEMU + print the VNC link"

@@ -99,5 +99,5 @@ line for headless testing.
 
 ## Parity
 
-`python/falcon_run.py` is the reference; `python/fixtures/` holds the engine-vs-reference
-comparisons (solid=ref, dashed=engine) for bike and car, 0.6B and 300M.
+`python/falcon_perception_pure.py` is the reference (`--image frame.png --query car`);
+it prints normalized detections as JSON so the Zig/GGUF engine can be parity-tested.

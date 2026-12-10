@@ -1,21 +1,25 @@
-"""Falcon-Perception-600M model built from pure PyTorch nn.Modules.
+"""Falcon-Perception reference: pure-PyTorch Falcon Perception 0.6B VLM + detection driver.
 
-No transformers, no einops, no flex_attention, no triton.
+    python falcon_perception_pure.py --image frame.png --query car
+
+Emits normalized detections as JSON so the Zig/GGUF engine can be parity-tested
 """
 
+import argparse
+import json
 import math
+from pathlib import Path
 
+import numpy as np
+import regex
 import torch
 from torch import nn
 import torch.nn.functional as F
-import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 from safetensors.torch import load_file
 
+HERE = Path(__file__).resolve().parent
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
 
 class Config:
     def __init__(self, **kwargs):
@@ -683,3 +687,448 @@ class FalconPerceptionModel(nn.Module):
                     xy = None
             detections.append(dets)
         return detections
+
+
+# ---------------------------------------------------------------------------
+# GPT-2 byte-to-unicode mapping tokenizer we need to have this in-agents too
+# ---------------------------------------------------------------------------
+
+def _bytes_to_unicode():
+    bs = (
+        list(range(ord("!"), ord("~") + 1)) +
+        list(range(ord("¡"), ord("¬") + 1)) +
+        list(range(ord("®"), ord("ÿ") + 1))
+    )
+    cs = [chr(c) for c in bs[:]]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(chr(256 + n))
+            n += 1
+    return dict(zip(bs, cs))
+
+BYTE_TO_UNICODE = _bytes_to_unicode()
+UNICODE_TO_BYTE = {v: k for k, v in BYTE_TO_UNICODE.items()}  # str -> int
+
+GPT2_PRE_TOKENIZER_RE = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|"
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+"
+    r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|\p{N}|"
+    r" ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
+
+PUNCTUATION_RE = regex.compile(r"\p{P}")
+GPT2_RE = regex.compile(GPT2_PRE_TOKENIZER_RE)
+DIGIT_RE = regex.compile(r"[0-9]")
+
+
+def _byte_encode(text: str) -> str:
+    return "".join(BYTE_TO_UNICODE[b] for b in text.encode("utf-8"))
+
+
+def _byte_decode(text: str) -> str:
+    return bytes(UNICODE_TO_BYTE[c] for c in text).decode("utf-8", errors="replace")
+
+
+def _split_on_punctuation(text: str):
+    """Split text on punctuation boundaries (contiguous punctuation kept together)."""
+    parts = []
+    buf = []
+    punct_buf = []
+    for ch in text:
+        if PUNCTUATION_RE.match(ch):
+            if buf:
+                parts.append("".join(buf))
+                buf = []
+            punct_buf.append(ch)
+        else:
+            if punct_buf:
+                parts.append("".join(punct_buf))
+                punct_buf = []
+            buf.append(ch)
+    if punct_buf:
+        parts.append("".join(punct_buf))
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+
+def _get_pairs(word):
+    """Get set of symbol pairs in a word (tuple of symbols)."""
+    return {(word[i], word[i + 1]) for i in range(len(word) - 1)}
+
+
+class FalconTokenizer:
+    def __init__(self, tokenizer_path: str):
+        with open(tokenizer_path) as f:
+            data = json.load(f)
+
+        self.vocab: dict[str, int] = data["model"]["vocab"]
+        self.id_to_token: dict[int, str] = {v: k for k, v in self.vocab.items()}
+
+        self.added_tokens: dict[str, int] = {
+            t["content"]: t["id"] for t in data["added_tokens"]
+        }
+        self.id_to_added: dict[int, str] = {
+            t["id"]: t["content"] for t in data["added_tokens"]
+        }
+
+        self.pad_token_id = self.added_tokens.get("<|pad|>", 0)
+        self.bos_id = self.added_tokens.get("<|begin_of_text|>", None)
+        self.eos_id = self.added_tokens.get("<|end_of_text|>", None)
+        self.image_token_id = self.added_tokens.get("<|image|>", None)
+        self.image_token = "<|image|>" if self.image_token_id is not None else None
+
+        merge_ranks: dict[tuple[str, str], int] = {}
+        for i, m in enumerate(data["model"]["merges"]):
+            if isinstance(m, str):
+                a, b = m.split()
+            else:
+                a, b = m[0], m[1]
+            merge_ranks[(a, b)] = i
+        self.merge_ranks = merge_ranks
+        self.cache: dict[str, list[str]] = {}
+
+    # -- BPE core -----------------------------------------------------------
+
+    def _bpe(self, token: str) -> list[str]:
+        if token in self.cache:
+            return self.cache[token]
+
+        word = list(token)
+        pairs = _get_pairs(word)
+
+        while pairs:
+            pair = min(pairs, key=lambda p: self.merge_ranks.get(p, float("inf")))
+            if pair not in self.merge_ranks:
+                break
+            a, b = pair
+            new_word = []
+            i = 0
+            while i < len(word):
+                j = word.index(a, i) if a in word[i:] else -1
+                if j == -1:
+                    new_word.extend(word[i:])
+                    break
+                new_word.extend(word[i:j])
+                i = j
+                if (
+                    i < len(word) - 1
+                    and word[i] == a
+                    and word[i + 1] == b
+                ):
+                    new_word.append(a + b)
+                    i += 2
+                else:
+                    new_word.append(word[i])
+                    i += 1
+            word = new_word
+            pairs = _get_pairs(word)
+
+        self.cache[token] = word
+        return word
+
+    def _encode_word(self, word: str) -> list[int]:
+        bpe_tokens = self._bpe(word)
+        ids = []
+        for t in bpe_tokens:
+            if t in self.vocab:
+                ids.append(self.vocab[t])
+            else:
+                for ch in t:
+                    if ch in self.vocab:
+                        ids.append(self.vocab[ch])
+                    else:
+                        ids.append(self.vocab.get(ch, self.pad_token_id))
+        return ids
+
+    # -- Pre-tokenizer ------------------------------------------------------
+
+    @staticmethod
+    def _split_digits(word: str) -> list[str]:
+        """Isolate digit characters as separate tokens (Split [0-9] with Isolated behavior)."""
+        parts = []
+        for m in DIGIT_RE.split(word):
+            parts.append(m)
+        # Interleave digits back in
+        result = []
+        digits = DIGIT_RE.findall(word)
+        # rebuild: for each split part, add it then the next digit
+        for i, part in enumerate(parts):
+            if part:
+                result.append(part)
+            if i < len(digits):
+                result.append(digits[i])
+        return result
+
+    def _pre_tokenize(self, text: str):
+        """Full pipeline: Punctuation → GPT-2 regex → ByteLevel → Digit split."""
+        words = []
+        for piece in _split_on_punctuation(text):
+            for m in GPT2_RE.finditer(piece):
+                word = m.group()
+                byte_word = _byte_encode(word)
+                for dp in self._split_digits(byte_word):
+                    words.append(dp)
+        return words
+
+    # -- Public API ---------------------------------------------------------
+
+    def encode(self, text: str) -> list[int]:
+        ids: list[int] = []
+        added_list = sorted(self.added_tokens.keys(), key=lambda x: -len(x))
+        remaining = text
+        while remaining:
+            matched = False
+            # 1. check for added token at current position
+            for token_str in added_list:
+                if remaining.startswith(token_str):
+                    ids.append(self.added_tokens[token_str])
+                    remaining = remaining[len(token_str):]
+                    matched = True
+                    break
+            if matched:
+                continue
+            # 2. find the nearest added token ahead
+            next_pos = len(remaining)
+            for token_str in added_list:
+                pos = remaining.find(token_str)
+                if pos != -1 and pos < next_pos:
+                    next_pos = pos
+            piece = remaining[:next_pos]
+            remaining = remaining[next_pos:]
+            # 3. BPE-encode the text piece (pre_tokenize already byte-level encodes)
+            for word in self._pre_tokenize(piece):
+                ids.extend(self._encode_word(word))
+        return ids
+
+    def convert_ids_to_tokens(self, token_id: int) -> str:
+        if token_id in self.id_to_added:
+            return self.id_to_added[token_id]
+        if token_id in self.id_to_token:
+            return self.id_to_token[token_id]
+        return "<|unk|>"
+
+    def convert_tokens_to_ids(self, token: str) -> int | None:
+        if token in self.added_tokens:
+            return self.added_tokens[token]
+        if token in self.vocab:
+            return self.vocab[token]
+        return None
+
+    def decode(self, ids: list[int]) -> str:
+        pieces = []
+        for tid in ids:
+            if tid in self.id_to_added:
+                pieces.append(self.id_to_added[tid])
+            elif tid in self.id_to_token:
+                pieces.append(self.id_to_token[tid])
+            else:
+                pieces.append("<|unk|>")
+        raw = "".join(pieces)
+        return _byte_decode(raw)
+
+
+
+CONFIG = {
+    "dim": 1024, "n_layers": 28, "n_heads": 16, "head_dim": 128, "n_kv_heads": 8,
+    "vocab_size": 65536, "ffn_dim": 3072, "norm_eps": 1e-5, "max_seq_len": 8192,
+    "rope_theta": 10000.0, "channel_size": 3, "spatial_patch_size": 16,
+    "temporal_patch_size": 1, "coord_enc_dim": 512, "coord_dec_dim": 8192,
+    "coord_out_dim": 2048, "coord_token_id": 240, "size_enc_dim": 512,
+    "size_dec_dim": 8192, "size_out_dim": 2048, "size_token_id": 241,
+    "seg_token_id": 262, "do_segmentation": False, "eos_id": 11, "img_id": 227,
+    "image_cls_token_id": 244, "image_reg_1_token_id": 245,
+    "image_reg_2_token_id": 246, "image_reg_3_token_id": 247,
+    "image_reg_4_token_id": 248, "img_end_id": 230,
+}
+
+PATCH = 16
+MERGE = 1
+MIN_PIXELS = 56 * 56
+MAX_PIXELS = 28 * 28 * 1280
+IMG_MEAN = 0.5
+IMG_STD = 0.5
+
+
+# --------------------------------------------------------------------------
+# Preprocessing Falcon Perception is no joke
+# --------------------------------------------------------------------------
+
+def resize_image_if_necessary(image: Image.Image, shortest=256, longest=1024) -> Image.Image:
+    w, h = image.size
+    ar = w / h
+    if shortest <= w <= longest and shortest <= h <= longest:
+        return image
+    if w < shortest or h < shortest:
+        if w < h:
+            nw = shortest
+            nh = int(nw / ar)
+        else:
+            nh = shortest
+            nw = int(nh * ar)
+    else:
+        if w < h:
+            nw = longest
+            nh = int(nw / ar)
+        else:
+            nh = longest
+            nw = int(nh * ar)
+    if nw > longest:
+        nw = longest
+        nh = int(nw / ar)
+    if nh > longest:
+        nh = longest
+        nw = int(nh * ar)
+    return image.resize((max(1, nw), max(1, nh)))
+
+
+def smart_resize(image: Image.Image, factor=PATCH * MERGE,
+                 min_pixels=MIN_PIXELS, max_pixels=MAX_PIXELS) -> Image.Image:
+    w, h = image.size
+    if h < factor or w < factor:
+        raise ValueError(f"{h=} or {w=} must be larger than {factor=}")
+    h_bar = round(h / factor) * factor
+    w_bar = round(w / factor) * factor
+    if h_bar * w_bar > max_pixels:
+        beta = math.sqrt((h * w) / max_pixels)
+        h_bar = math.floor(h / beta / factor) * factor
+        w_bar = math.floor(w / beta / factor) * factor
+    elif h_bar * w_bar < min_pixels:
+        beta = math.sqrt(min_pixels / (h * w))
+        h_bar = math.ceil(h * beta / factor) * factor
+        w_bar = math.ceil(w * beta / factor) * factor
+    return image.resize((w_bar, h_bar), resample=Image.Resampling.BICUBIC)
+
+
+def preprocess(image: Image.Image, min_dim, max_dim):
+    img = resize_image_if_necessary(image.convert("RGB"), min_dim, max_dim)
+    img = smart_resize(img)
+    arr = np.asarray(img, dtype=np.float32) / 255.0        # H,W,C
+    arr = (arr - IMG_MEAN) / IMG_STD                        # normalize
+    pixel_values = torch.from_numpy(arr)[None, None]        # 1,1,H,W,C
+    pixel_mask = torch.ones((1, 1, arr.shape[0], arr.shape[1]), dtype=torch.long)
+    return pixel_values, pixel_mask, (arr.shape[0], arr.shape[1])
+
+
+def compute_image_spatial_positions(pixel_mask_THW, spatial_patch_size=16, temporal_patch_size=1):
+    # (T,H,W) -> patch grid (t,h,w)
+    t, h, w = pixel_mask_THW.shape
+    th, tw = h // spatial_patch_size, w // spatial_patch_size
+    mask = pixel_mask_THW[:1, : th * spatial_patch_size, : tw * spatial_patch_size]
+    mask = mask.reshape(1, th, spatial_patch_size, tw, spatial_patch_size).any(axis=(2, 4))
+    width = int(mask.sum(dim=-1).max().item())
+    height = int(mask.sum(dim=-2).max().item())
+    xlim = math.sqrt(width / height)
+    ylim = math.sqrt(height / width)
+    xpos = torch.linspace(-xlim, xlim, width)
+    ypos = torch.linspace(-ylim, ylim, height)
+    wpos, hpos = torch.meshgrid(xpos, ypos, indexing="xy")
+    return hpos.flatten(), wpos.flatten()
+
+
+def get_pos_thw(tokens, pixel_mask_NTHW, pad_token_id=0):
+    spatial = tokens == CONFIG["img_id"]
+    no_increase = (spatial
+                   | (tokens == CONFIG["image_reg_1_token_id"])
+                   | (tokens == CONFIG["image_reg_2_token_id"])
+                   | (tokens == CONFIG["image_reg_3_token_id"])
+                   | (tokens == CONFIG["image_reg_4_token_id"])
+                   | (tokens == CONFIG["img_end_id"]))
+    hn, wn = [], []
+    for i in range(pixel_mask_NTHW.shape[0]):
+        h, w = compute_image_spatial_positions(pixel_mask_NTHW[i])
+        hn.append(h)
+        wn.append(w)
+    hpos = torch.cat(hn)
+    wpos = torch.cat(wn)
+    assert int(spatial.sum()) == hpos.numel(), f"{spatial.sum()} vs {hpos.numel()}"
+    hpos_BS = torch.full_like(tokens, float("nan"), dtype=torch.float)
+    wpos_BS = torch.full_like(tokens, float("nan"), dtype=torch.float)
+    hpos_BS.masked_scatter_(spatial, hpos)
+    wpos_BS.masked_scatter_(spatial, wpos)
+    tpos = torch.ones_like(tokens, dtype=torch.float)
+    tpos[no_increase] = 0
+    tpos = torch.cumsum(tpos, dim=1) - 1
+    tpos[tokens == pad_token_id] = 0
+    return tpos.long(), torch.stack([hpos_BS, wpos_BS], dim=-1)
+
+
+def build_tokens(tok: FalconTokenizer, query: str, image_token_count: int):
+    # The prompt's leading <|image|> is *replaced* by the image block
+    # (official processing splits on the image token and inserts the block).
+    img_reg = [CONFIG["image_reg_1_token_id"], CONFIG["image_reg_2_token_id"],
+               CONFIG["image_reg_3_token_id"], CONFIG["image_reg_4_token_id"]]
+    image_block = [CONFIG["image_cls_token_id"], *img_reg,
+                   *([CONFIG["img_id"]] * image_token_count), CONFIG["img_end_id"]]
+    text = ("Segment these expressions in the image:<|start_of_query|>"
+            + query + "<|REF_SEG|>")
+    ids = image_block + tok.encode(text)
+    return torch.tensor([ids], dtype=torch.long)
+
+
+def to_xyxy(xy, hw):
+    x, y = xy
+    h, w = hw
+    return [x - w / 2.0, y - h / 2.0, x + w / 2.0, y + h / 2.0]
+
+
+def run_main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--image", required=True)
+    ap.add_argument("--query", default="car")
+    ap.add_argument("--weights", default=str(HERE / "Falcon-Perception-0.6B.safetensors"))
+    ap.add_argument("--tokenizer", default=str(HERE / "falcon_tokenizer.json"))
+    ap.add_argument("--min-dim", type=int, default=256)
+    ap.add_argument("--max-dim", type=int, default=1024)
+    ap.add_argument("--max-new", type=int, default=512)
+    ap.add_argument("--threads", type=int, default=0)
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+
+    if args.threads > 0:
+        torch.set_num_threads(args.threads)
+
+    tok = FalconTokenizer(args.tokenizer)
+    cfg = dict(CONFIG)
+    model = FalconPerceptionModel.from_safetensors(args.weights, device="cpu", config_dict=cfg)
+    model.eval()
+
+    image = Image.open(args.image)
+    pixel_values, pixel_mask, (ph, pw) = preprocess(image, args.min_dim, args.max_dim)
+    n_patches = (ph // PATCH) * (pw // PATCH)
+    tokens = build_tokens(tok, args.query, n_patches)
+    pos_t, pos_hw = get_pos_thw(tokens, pixel_mask, pad_token_id=tok.pad_token_id)
+
+    with torch.inference_mode():
+        dets = model.generate(
+            tokens, pixel_values, pixel_mask, pos_t, pos_hw,
+            pad_token_id=tok.pad_token_id, max_new_tokens=args.max_new,
+            temperature=0.0, max_detections=100,
+        )[0]
+
+    out = {
+        "image": str(args.image),
+        "query": args.query,
+        "patch_hw": [ph, pw],
+        "num_patches": n_patches,
+        "detections": [
+            {
+                "xy": [float(d["xy"]["x"]), float(d["xy"]["y"])],
+                "hw": [float(d["hw"]["h"]), float(d["hw"]["w"])],
+                "xyxy": to_xyxy((float(d["xy"]["x"]), float(d["xy"]["y"])),
+                                (float(d["hw"]["h"]), float(d["hw"]["w"]))),
+            }
+            for d in dets
+        ],
+    }
+    txt = json.dumps(out, indent=2)
+    if args.out:
+        Path(args.out).write_text(txt)
+    print(txt)
+
+
+if __name__ == "__main__":
+    run_main()

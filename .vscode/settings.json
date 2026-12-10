@@ -1,11 +1,8 @@
 {
-  // `apps/<name>/views/*.html` are plain HTML, but the tags/attributes are the TUI vocabulary
-  // (see interface/app/transpiler.zig). This teaches VS Code's HTML language service about them,
-  // so completion/hover work and there are no "unknown tag" squiggles.
+  //HACK `apps/**/views/*.html` are plain HTML, but the tags/attributes are the TUI vocabulary so we add them to VS code's HTML parser by chonking them in
   "html.customData": [".vscode/qnx-tui-html-data.json"],
 
-  // VS Code's HTML formatter reflows whitespace inside element content, which would
-  // silently change `<text>` runs. Keep it off for these files.
+  //FIXME VS Code's HTML formatter reflows whitespace inside element content, which would silently change `<text>` runs. Keep it off for these files.
   "[html]": {
     "editor.formatOnSave": false
   }

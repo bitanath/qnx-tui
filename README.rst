@@ -18,12 +18,12 @@ We build one interactive application to demonstrate the framework, running on QE
 ============  ========================================================================  ===================
 App           What it is                                                               Model
 ============  ========================================================================  ===================
-``xman``      open docs, summarize logs, ask for QNX commands (+ ``--tui``)             LFM3
+``xman``      view text/documents; look up QNX commands (GLiDE cascade)               GLiDE-2B
 ``cyclops``   Falcon Perception camera GUI: open-vocab detection + agentic actions     Falcon-Perception
 ============  ========================================================================  ===================
 
-``xman`` and ``cyclops`` do not overlap. ``xman`` is the terminal app for documents,
-logs and QNX commands; ``cyclops`` is the graphical camera app.
+``xman`` and ``cyclops`` do not overlap. ``xman`` is the terminal app for viewing
+text and documents and for looking up QNX commands; ``cyclops`` is the graphical camera app.
 
 ``qnx-tui`` itself is just a smoke test: it loads the baked model, runs one generation and exits. Each app showcases its own functionality.
 
@@ -56,37 +56,29 @@ Run
 .. code-block:: sh
 
    ./scripts/build.sh                       # cross-build (uses the qnx-qsc container)
-   ./tests/run.sh                           # boot the target if needed, deploy, interactive shell
-   ./tests/run.sh --selftest                # same, then the self-test + app tests
+   ./tests/desktop.sh                       # boot the QNX desktop on QEMU + print the VNC link
 
 Inside that shell the apps are on `PATH`, and the example files are in `./examples`:
 
 .. code-block:: sh
 
-   xman examples/hello.py                  # open with syntax colours + paging (↑↓ ←→ q)
+   xman examples/hello.py                  # view text with syntax colours + paging (q to quit)
    xman examples/planets.csv               # CSV/TSV rendered as an aligned table
    xman examples/sample.docx               # documents -> readable text (see below)
-   xman --summary examples/sample.pdf      # extract + summarise a document (LLM)
+   xman --doc examples/sample.pdf          # force document extraction
    xman --line-number --header FILE        # optional gutter + file/lang header
-   xman --doc NOTES.md                     # render markdown (headings, tables, code)
-   xman --ask "list the top processes by cpu"    # info + a QNX command (LLM)
-   xman --ask "..." --run                  # ...validate and run it after a y/N confirm
-   xman --tui                              # interaction harness (keys + clicks)
+   xman "list the top processes by cpu"    # look up a QNX command (GLiDE)
+   xman --ask "kill a hung process"        # explicit lookup; never runs the command
 
-   tail -f check.log | xman                # live-summarise logs, one line every 10
-   xman --tail 20 < check.log              # the same, every 20 lines
-   xman --tail check.log --action "Notify on error"   # watch a file and act on it
-   xman --slog2 10                         # live-summarise slog2info, one line / 10
-   slog2info -w -S | xman                  # equivalently, via a pipe
-
-   # Input: a file, `-` (stdin), `-- CMD ...`, or a pipe. Output: an ANSI frame on a terminal.
+   # Input: a file (text or .docx/.pptx/.xlsx/.odt/.epub/.pdf/.rtf), or plain text
+   # (one quoted phrase, or several words) for a command lookup. Output: an ANSI frame.
 
 Documents
 ---------
 
 ``xman`` reads document containers and shows their text (read-only):
-``.docx .pptx .xlsx .odt .epub .pdf .rtf``. Add ``--summary`` for a plain-language
-summary. Examples: ``examples/sample.docx`` .. ``examples/sample.pdf``.
+``.docx .pptx .xlsx .odt .epub .pdf .rtf``. Examples: ``examples/sample.docx`` ..
+``examples/sample.pdf``.
 (Legacy ``.doc``/``.ppt``/``.xls`` and scanned PDFs fall back to plain text.)
 
 Build
@@ -94,19 +86,19 @@ Build
 
 .. code-block:: sh
 
-   ./scripts/download.sh                    # fetch the GGUFs first (LFM3-1.7B, GLiDE)
-   ./scripts/build.sh                       # compile qnx-tui (LFM) + xman (LFM3-1.7B)
+   ./scripts/download.sh GLiDE2B            # fetch xman's model (GLiDE-2B)
+   ./scripts/build.sh                       # compile qnx-tui (LFM) + xman (GLiDE-2B)
    ./scripts/build.sh --app xman            # just the app
-   ./scripts/build.sh --model LFM|GLiDE     # the smoke test's baked model (default LFM)
+   ./scripts/build.sh --model LFM           # the smoke test's baked model (default LFM)
 
-Each binary is statically linked and runs exclusively for QNX by design. ``xman``'s model is LFM3-1.7B. Deploy keeps ``xman`` on the guest (``QNX_APPS``, default ``xman``).
+Each binary is statically linked and runs exclusively for QNX by design. ``xman``'s model is GLiDE-2B (a GLiDE decision model) with the command database baked alongside it. Deploy keeps ``xman`` on the guest (``QNX_APPS``, default ``xman``).
 
 Views
 -----
 
 Layouts are authored in HTML under ``apps/<name>/views/*.html`` and transpiled to Zig by ``interface/app/transpiler.zig``. One root element per file; a view can be split into an entry file plus partials (e.g. an app's ``*_status.html``), composed in Zig.
 
-Besides the structural tags (``box``, ``column``, ``row``, ``text``, ``spacer``), any other tag is a termcn component resolved by the ``interface`` registry, e.g. ``<Badge variant="success">Active</Badge>``. The component gallery, per-component HTML examples, and the coverage list live in ``apps/README.md`` and ``apps/examples/``.
+We try to cover all structural tags (``box``, ``column``, ``row``, ``text``, ``spacer``), and nearly all standard components available in [https://www.termcn.dev](https://www.termcn.dev) .
 
 
 Guest image
@@ -125,12 +117,10 @@ Guest SSH
 
    ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1
 
-QEMU patched to run QNX
-------------------------
+QEMU patched to run QNX with Accelerate on MacOS
+-------------------------------------------------
 
-QEMU itself is patched (``qemu-hvf-isv0.patch``, HVF data aborts with no ISV) and shipped as a
-single Homebrew-free binary on GHCR. ``build.sh`` pulls it automatically; normal users need nothing
-else.
+QEMU itself is patched (``qemu-hvf-isv0.patch``, HVF data aborts with no ISV) and shipped as a single Homebrew-free binary on GHCR. ``build.sh`` pulls it automatically; normal users need nothing else.
 
 ``qemu.sh`` is the maintainer escape hatch: it rebuilds the patched binary from source (needs
 ``brew install meson ninja`` plus glib/pixman headers) and can republish it. Both need
@@ -144,9 +134,10 @@ else.
 Attribution
 -----------
 
-``xman`` runs ``LiquidAI/LFM3-1.7B`` (LFM Open License v1.0). The optional
-fine-tuning dataset is derived from the QNX SDP 8.0 Utilities Reference, which is
-© BlackBerry Limited; see ``python/dataset/`` for how it is built and attributed.
+``xman`` runs ``GLiDE-2B`` (Fastino Community License; a GLiDE decision model). The
+command database and the optional fine-tuning dataset are derived from the QNX SDP 8.0
+Utilities Reference, which is © BlackBerry Limited; see ``python/`` for how
+they are built and attributed.
 
 License
 -------
