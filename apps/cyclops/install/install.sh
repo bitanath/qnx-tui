@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# install.sh — deploy cyclops to the running QNX desktop guest and bring up the virtual camera. Idempotent.
+# install.sh — deploy cyclops to the running QNX desktop guest and bring up the virtual
+# camera. Idempotent and cheap on repeat runs (unchanged binary/MOV are not re-pushed), so
+# tests/desktop.sh calls it on every boot to get the Cyclops icon + a live camera feed.
 #
 #   * cyclops binary + the virtual-camera MOV + the desktop icon + the QNX Sensor Framework->the sf/mm APKs from repo.oss.qnx.com, plus sensor/resarb from the desktop SDP
 #
-#   Assumes ./scripts/build.sh --app cyclops produced interface/build/bin/cyclops_aarch64le for this board + desktop.sh run + python vcam.mov (point qnx vcam to this)
+#   Assumes ./scripts/build.sh --app cyclops produced interface/build/bin/cyclops_aarch64le for this board + a virtual-camera MOV (default python/vcam_bike.mov)
 
-set -euo pipefail
+set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 QNX_ROOT="${QNX_ROOT:-$HOME/.qnx/qnx-env}"
@@ -14,7 +16,7 @@ SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel
 SCP="scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i $KEY -P 2222"
 
 BIN="$ROOT/interface/build/bin/cyclops_aarch64le"
-VCAM="${VCAM_MOV:-$ROOT/python/vcam.mov}"
+VCAM="${VCAM_MOV:-$ROOT/python/vcam_bike.mov}"
 HERE="$ROOT/apps/cyclops/install"
 SDP="${QNX_DESKTOP:-$QNX_ROOT/sdp-desktop}/target/qnx/aarch64le"
 CAMROLL=/data/share/sensor
@@ -26,24 +28,27 @@ qnx-mm-aoi qnx-mm-mmf-core qnx-mm-input-file qnx-mm-playback-mp4-container qnx-m
 qnx-mm-strm qnx-mm-omxil-support qnx-mm-openmaxil-core qnx-mm-playback-buffering \
 qnx-mm-playback-streaming qnx-mm-codec-sw qnx-mm-encode-raw-container qnx-mm-encode-mp4-container"
 
-[ -x "$BIN" ] || { echo "missing $BIN — run ./scripts/build.sh --app cyclops" >&2; exit 1; }
-[ -f "$VCAM" ] || { echo "missing virtual-camera MOV $VCAM — build it: apps/cyclops/vcam.sh <clip> $VCAM" >&2; exit 1; }
-
 say() { printf '== %s\n' "$*"; }
 
-say "deploying cyclops binary + virtual camera"
-$SSH "mkdir -p /data/qnxgui/icons /data/qnxgui/desktop_files '$CAMROLL'"
-$SCP "$BIN" root@127.0.0.1:/data/qnxgui/cyclops
-$SSH 'chmod +x /data/qnxgui/cyclops'
-$SSH "chown 521:521 '$CAMROLL' 2>/dev/null; chmod 2775 '$CAMROLL' 2>/dev/null; true"
-$SCP "$VCAM" root@127.0.0.1:"$FEED"
-$SSH "chown 521:521 '$FEED' 2>/dev/null; true"
+# put_if_changed SRC DST — copy only when the guest's copy differs (POSIX cksum:
+# catches same-size rebuilds), so the 2.5 GB cyclops binary and the 44 MB MOV
+# aren't re-pushed on every boot.
+put_if_changed() {
+  local src="$1" dst="$2" want have
+  if [ ! -f "$src" ]; then echo "   skip $dst (local missing: $src)"; return 0; fi
+  want=$(cksum "$src" | awk '{print $1"-"$2}')
+  have=$($SSH "cksum '$dst' 2>/dev/null || echo 0" | awk '{print $1"-"$2}')
+  if [ -n "$want" ] && [ "$want" = "$have" ]; then echo "   $dst up to date"; return 0; fi
+  $SCP "$src" "root@127.0.0.1:$dst" >/dev/null && echo "   $dst deployed"
+}
 
-say "installing the one desktop icon"
-$SCP "$HERE/desktop.conf" root@127.0.0.1:/data/qnxgui/desktop_files/desktop.conf
-$SCP "$HERE/cyclops.desktop" root@127.0.0.1:/data/qnxgui/desktop_files/cyclops.desktop
-[ -f "$HERE/cyclops_icon.png" ] && $SCP "$HERE/cyclops_icon.png" root@127.0.0.1:/data/qnxgui/icons/cyclops_icon.png
-$SSH 'cp /system/etc/desktop_files/terminal.desktop /data/qnxgui/desktop_files/ 2>/dev/null; cp /system/etc/desktop_files/gears.desktop /data/qnxgui/desktop_files/ 2>/dev/null; true'
+say "deploying cyclops binary + virtual camera"
+$SSH "mkdir -p /data/qnxgui/icons /data/qnxgui/desktop_files /data/qnxgui/bin '$CAMROLL'"
+put_if_changed "$BIN" /data/qnxgui/bin/cyclops
+$SSH 'chmod +x /data/qnxgui/bin/cyclops 2>/dev/null; true'
+$SSH "chown 521:521 '$CAMROLL' 2>/dev/null; chmod 2775 '$CAMROLL' 2>/dev/null; true"
+put_if_changed "$VCAM" "$FEED"
+$SSH "chown 521:521 '$FEED' 2>/dev/null; true"
 
 # HACK big hack to make this shiiii run
 # Guest image doesn't include sensors, so fetch the sf/mm APKs (public repo), extract the runtime libs, and deploy them with the sensor/resarb binaries from the desktop SDP
@@ -77,9 +82,33 @@ else
   echo "   already present"
 fi
 
-$SSH 'getconf MACHINE 2>/dev/null | grep -qv undefined || setconf machine qemu; true' #FIXME The sensor picks platform from the board name without which getPlatform() fails.
+# FIXME The sensor picks platform from the board name without which getPlatform() fails.
+$SSH 'getconf MACHINE 2>/dev/null | grep -qv undefined || setconf machine qemu; true'
 
-say "starting resarb + sensor with the virtual camera (after Screen)"
+say "installing the stock desktop + the Cyclops icon (QNX Sample Applications row)"
+# Reuse the guest's stock desktop.conf (the real QNX Everywhere layout) instead of shipping
+# our own, so the QNX Sample Applications row (gears/cube/maze) stays intact, then append the
+# Cyclops launcher right after Maze. The stock desktop.conf is re-copied each run, so the
+# append below never duplicates. demolauncher only reads the .desktop files in the -a
+# directory it's given (/data/qnxgui/desktop_files), so copy the stock ones it references.
+$SSH 'cp /system/etc/desktop_files/desktop.conf /data/qnxgui/desktop_files/desktop.conf
+      cp /system/etc/desktop_files/*.desktop /data/qnxgui/desktop_files/ 2>/dev/null; true'
+$SCP "$HERE/cyclops.desktop" root@127.0.0.1:/data/qnxgui/desktop_files/cyclops.desktop
+$SSH 'cat >> /data/qnxgui/desktop_files/desktop.conf' <<'EOF'
+
+[Launcher]
+DesktopFileName=cyclops.desktop
+BackgroundIcon=/system/share/icons/grey_large.png
+DisplayName=false
+Row=2
+Order=7
+EOF
+[ -f "$HERE/cyclops_icon.png" ] && $SCP "$HERE/cyclops_icon.png" root@127.0.0.1:/data/qnxgui/icons/cyclops_icon.png
+
+say "starting the virtual-camera sensor stack (file_camera -> /dev/sensor/camera2)"
+# The `sensor` service serves the file_camera (vcam.mov) as /dev/sensor/camera2. Start it
+# with the conf under /data/qnxgui/sensor_cyclops.conf (repo file: sensor_qemu_cyclops.conf).
+$SCP "$HERE/sensor_qemu_cyclops.conf" root@127.0.0.1:/data/qnxgui/sensor_cyclops.conf
 $SSH '
   export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
   export LD_PRELOAD=/proc/boot/libm.so.3
@@ -88,12 +117,18 @@ $SSH '
   slay -f sensor 2>/dev/null; sleep 1
   on -d /data/qnxgui/bin/sensor -U 521:521 -r /data/share/sensor -c /data/qnxgui/sensor_cyclops.conf </dev/null >/data/qnxgui/sensor.log 2>&1
   sleep 5
-  if [ -e /dev/sensor/camera2 ]; then echo "   sensor: UP (file_camera /dev/sensor/camera2)"; else echo "   sensor: FAILED (see /data/qnxgui/sensor.log + slog2info)"; fi
+  if [ -e /dev/sensor/camera2 ]; then echo "   sensor: UP (file_camera /dev/sensor/camera2)"; else echo "   sensor: FAILED (see /data/qnxgui/sensor.log)"; fi
 '
 
-say "relaunching the home screen from our desktop_files"
+say "restarting the launcher from the Cyclops desktop"
+# The desktop/terminal env must be set here: st loads its fonts at startup, so it inherits
+# FONTCONFIG_FILE from the launcher, and the Terminal would otherwise fall back to a
+# proportional font (fontconfig only sees the monospace fonts under /data/qnxgui/fonts).
 $SSH 'export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
       export LD_PRELOAD=/proc/boot/libm.so.3
+      export FONTCONFIG_FILE=/data/qnxgui/fonts/fonts.conf
+      export TERMINFO=/data/qnxgui/terminfo
+      export TERM=st-256color
       slay -f demolauncher 2>/dev/null; sleep 1
       on -d /data/qnxgui/bin/demolauncher -a /data/qnxgui/desktop_files </dev/null >/data/qnxgui/demolauncher.log 2>&1
       sleep 3
@@ -102,4 +137,4 @@ $SSH 'export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:
 echo
 echo "Done. Open vnc://localhost:5900 (password qnx), click the Cyclops icon, and"
 echo "type an instruction (e.g. 'Alert me when you spot a bike'), then press Enter."
-echo "Run directly:  /data/qnxgui/cyclops --unit 2"
+echo "Run directly:  /data/qnxgui/bin/cyclops --unit 2"

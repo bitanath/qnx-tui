@@ -7,6 +7,21 @@ const terminal = @import("terminal");
 pub const tail = @import("qnx_tail");
 pub const slog2 = @import("qnx_slog2");
 
+var g_logger: slog2.Logger = .{};
+var g_log_ready: bool = false;
+
+/// Register this app's slog2 buffer set so its diagnostics are readable from
+/// off-target with `slog2info` (in addition to stderr). Idempotent.
+pub fn logInit(name: [*:0]const u8) void {
+    if (g_log_ready) return;
+    g_log_ready = g_logger.register(name, 4);
+}
+
+/// Structured slog2 log; a no-op until `logInit` succeeds.
+pub fn log(severity: u8, comptime fmt: []const u8, args: anytype) void {
+    g_logger.log(severity, fmt, args);
+}
+
 pub fn out(m: []const u8) void {
     _ = std.c.write(1, m.ptr, m.len);
 }
@@ -15,7 +30,9 @@ pub fn err(m: []const u8) void {
 }
 pub fn note(comptime fmt: []const u8, args: anytype) void {
     var buf: [4096]u8 = undefined;
-    err(std.fmt.bufPrint(&buf, fmt, args) catch return);
+    const s = std.fmt.bufPrint(&buf, fmt, args) catch return;
+    err(s);
+    g_logger.log(slog2.Severity.err, "{s}", .{s});
 }
 
 pub var debug: bool = false;

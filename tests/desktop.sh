@@ -118,6 +118,23 @@ for b in $APPS; do
   [ -f "$SDPBIN/$b" ] && $SCP "$SDPBIN/$b" root@127.0.0.1:/data/qnxgui/"$b" >/dev/null 2>&1
 done
 
+# Copy the app binaries into the guest's bin folder (/data/qnxgui/bin — the big /data
+# partition; /system is only 77 MB), and put that folder on the Terminal's PATH so they
+# run straight from the Terminal icon:  xman FILE        cyclops --unit 2
+say "Copying xman + cyclops into the guest bin folder (/data/qnxgui/bin)"
+guest 'rm -f /system/bin/xman /system/bin/cyclops /data/qnxgui/xman /data/qnxgui/cyclops; mkdir -p /data/qnxgui/bin'
+for app in xman cyclops; do
+  src="$SCRIPT_DIR/../interface/build/bin/${app}_aarch64le"
+  if [ -f "$src" ]; then
+    $SCP "$src" root@127.0.0.1:/data/qnxgui/bin/"$app" >/dev/null 2>&1 \
+      && guest "chmod +x /data/qnxgui/bin/$app" && echo "    $app: installed"
+  else
+    echo "    $app: not built (run ./scripts/build.sh --app $app)"
+  fi
+done
+# The Terminal icon runs `st /etc/st_boot.sh`; add our bin folder to the shell's PATH.
+guest 'grep -q "/data/qnxgui/bin" /etc/st_boot.sh || sed -i "s#^export PATH=#export PATH=/data/qnxgui/bin:#" /etc/st_boot.sh; true'
+
 # patched fullscreen-winmgr: Ctrl+Q / Ctrl+Shift+Del closes the focused window
 WMGR="$QNX_ROOT/desktop-build/winmgr-patch/fullscreen-winmgr.patched"
 if [ -f "$WMGR" ]; then
@@ -173,7 +190,7 @@ fi
 guest 'test -x /data/qnxgui/gtk4-demo || sed -i "s#/data/qnxgui/gtk4-demo#/data/qnxgui/vk-gears#" /system/etc/desktop_files/cube.desktop 2>/dev/null; true'
 
 # ---------------------------------------------------------------------------
-say "Starting launcher (fullscreen-winmgr + demolauncher)"
+say "Starting window manager (fullscreen-winmgr)"
 guest '
 export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
 export LD_PRELOAD=/proc/boot/libm.so.3
@@ -186,12 +203,16 @@ export WINMGR_KEYMOD=ctrl
 export WINMGR_HOTKEY=tab
 # -d makes Delete actually slay the selected window (without it the winmgr only
 # asks the app to close, which the sample apps ignore)
-on -d /data/qnxgui/bin/fullscreen-winmgr -s demolauncher,st,gtk -d </dev/null >/data/qnxgui/winmgr.log 2>&1
+on -d /data/qnxgui/bin/fullscreen-winmgr -s demolauncher,st,gtk,cyclops -d </dev/null >/data/qnxgui/winmgr.log 2>&1
 sleep 2
-on -d /data/qnxgui/bin/demolauncher -a /system/etc/desktop_files </dev/null >/data/qnxgui/demolauncher.log 2>&1
-sleep 5
-pidin arg 2>/dev/null | grep -q "[d]emolauncher" && echo "    launcher: UP" || echo "    launcher: FAILED"
 '
+
+# ---------------------------------------------------------------------------
+# Deploy the Cyclops desktop entry + icon, start the virtual-camera sensor stack, and start
+# the launcher. install.sh is idempotent (it won't re-push the binary/MOV when unchanged), so
+# the Cyclops icon in the QNX Sample Applications row is present and live on every boot.
+say "Deploying the Cyclops desktop + sensor stack, then starting the launcher"
+QNX_ROOT="$QNX_ROOT" bash "$SCRIPT_DIR/../apps/cyclops/install/install.sh"
 
 # ---------------------------------------------------------------------------
 say "Starting VNC server (input-capable: mouse + keyboard -> Screen)"

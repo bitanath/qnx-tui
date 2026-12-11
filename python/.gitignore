@@ -9,4 +9,6 @@ venv/
 
 
 .fixtures/
+nanotrack/
+fixtures/*.png
 __pycache__

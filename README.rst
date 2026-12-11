@@ -1,12 +1,12 @@
 qnx-tui
 =======
 
-An interactive terminal framework for **QNX 8.0 aarch64le** that bakes in real intelligence for custom processing on the terminal.
+An interactive terminal framework for **QNX 8.0 aarch64le** that bakes in real GGUF based LLM intelligence for custom processing on the terminal.
 This unlocks **several opportunities** for QNX commands on resources and message passing that would otherwise need to be heuristically analysed.
 
-We support both standard autoregressive LLMs and System One (pure decision) models in order for you to build your own apps on our framework, with several ``examples provided in apps/``. Intelligence is baked in through GGML and our custom inference library using GGUF quantized models, licenses and attribution included.
+We support both standard autoregressive LLMs and System One (pure decision) models in order for you to build your own apps on our framework, with a couple of ``examples provided in apps/``. Intelligence is baked in through GGML and our custom inference library using GGUF quantized models, licenses and attribution included.
 
-Use plain HTML with our own Zig DSL to build a declarative User Interface to use on the terminal.
+Use plain HTML with our own Zig DSL to build a declarative User Interface to use on the terminal or as an App.
 
 ✨ Originally built for the QNX Hackathon c.2026
 
@@ -44,11 +44,16 @@ It is a **camera** pipeline, not a video pipeline: frames arrive through the QNX
 Framework / Camera Library. Real cameras are unit types in the sensor config
 (``external_camera`` / USB UVC); the demo uses a **virtual camera** — a ``file_camera``
 sensor unit playing a **640x360 @ 24fps raw ``argb`` MOV** (built with
-``apps/cyclops/vcam.sh``), so no on-target codec is needed.
+``apps/cyclops/vcam.sh``), so no on-target codec is needed. The shipped default feed is
+``python/vcam_bike.mov`` (so the *"spot a bike"* example works out of the box); override
+it with ``VCAM_MOV=… apps/cyclops/install/install.sh``.
 
 Because inference is slower than the camera (24 fps), detection runs on one frame at a
 time while the last boxes are held across the intervening frames. ``cyclops`` is launched
-from the desktop home screen's single Cyclops icon.
+from the desktop home screen's Cyclops icon.
+
+Run Cyclops and an ``xman`` command lookup one at a time; they can't both hold their models
+in the guest.
 
 Run
 ---
@@ -56,19 +61,22 @@ Run
 .. code-block:: sh
 
    ./scripts/build.sh                       # cross-build (uses the qnx-qsc container)
-   ./tests/desktop.sh                       # boot the QNX desktop on QEMU + print the VNC link
+   ./tests/desktop.sh                       # boot the QNX desktop and copy xman + cyclops into the guest bin
 
-Inside that shell the apps are on `PATH`, and the example files are in `./examples`:
+``desktop.sh`` copies the built ``xman`` and ``cyclops`` binaries into the guest's
+``/data/qnxgui/bin`` and puts that folder on the Terminal's ``PATH``, so they run
+straight from the Terminal icon:
 
 .. code-block:: sh
 
-   xman examples/hello.py                  # view text with syntax colours + paging (q to quit)
-   xman examples/planets.csv               # CSV/TSV rendered as an aligned table
-   xman examples/sample.docx               # documents -> readable text (see below)
-   xman --doc examples/sample.pdf          # force document extraction
+   xman FILE                               # view text with syntax colours + paging (q to quit)
+   xman FILE.csv                           # CSV/TSV rendered as an aligned table
+   xman FILE.docx                          # documents -> readable text (see below)
+   xman --doc FILE.pdf                     # force document extraction
    xman --line-number --header FILE        # optional gutter + file/lang header
    xman "list the top processes by cpu"    # look up a QNX command (GLiDE)
    xman --ask "kill a hung process"        # explicit lookup; never runs the command
+   cyclops --unit 2                        # camera app (needs the sensor up, see cyclops/README.md)
 
    # Input: a file (text or .docx/.pptx/.xlsx/.odt/.epub/.pdf/.rtf), or plain text
    # (one quoted phrase, or several words) for a command lookup. Output: an ANSI frame.
@@ -77,8 +85,8 @@ Documents
 ---------
 
 ``xman`` reads document containers and shows their text (read-only):
-``.docx .pptx .xlsx .odt .epub .pdf .rtf``. Examples: ``examples/sample.docx`` ..
-``examples/sample.pdf``.
+``.docx .pptx .xlsx .odt .epub .pdf .rtf``. Samples: ``apps/examples/download/sample.docx`` ..
+``sample.pdf``.
 (Legacy ``.doc``/``.ppt``/``.xls`` and scanned PDFs fall back to plain text.)
 
 Build
@@ -91,7 +99,7 @@ Build
    ./scripts/build.sh --app xman            # just the app
    ./scripts/build.sh --model LFM           # the smoke test's baked model (default LFM)
 
-Each binary is statically linked and runs exclusively for QNX by design. ``xman``'s model is GLiDE-2B (a GLiDE decision model) with the command database baked alongside it. Deploy keeps ``xman`` on the guest (``QNX_APPS``, default ``xman``).
+Each binary is statically linked and runs exclusively for QNX by design. ``xman``'s model is GLiDE-2B (a GLiDE decision model) with the command database baked alongside it. ``desktop.sh`` copies ``xman`` (and ``cyclops``) into the guest's ``/data/qnxgui/bin``.
 
 Views
 -----

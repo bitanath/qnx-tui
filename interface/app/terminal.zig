@@ -91,6 +91,7 @@ pub const Key = union(enum) {
     ctrl_q,
     char: u8,
     mouse: Mouse,
+    ignore, // an unrecognised (but complete) escape sequence: consume, do nothing
 };
 
 const fd_set = extern struct { bits: [8]i32 };
@@ -178,8 +179,8 @@ pub const Terminal = struct {
 
         var used: usize = 1;
         const key: ?Key = blk: {
-            if (s.len >= 3 and s[0] == 0x1b and s[1] == '[') {
-                if (s[2] == '<') {
+            if (s.len >= 2 and s[0] == 0x1b and s[1] == '[') {
+                if (s.len >= 3 and s[2] == '<') {
                     if (parseMouse(s)) |m| {
                         used = m.consumed;
                         break :blk .{ .mouse = m.event };
@@ -187,13 +188,31 @@ pub const Terminal = struct {
                     used = s.len;
                     break :blk null;
                 }
+                // CSI: scan to the final byte (0x40..0x7e).
+                var f: usize = 2;
+                while (f < s.len and (s[f] < 0x40 or s[f] > 0x7e)) : (f += 1) {}
+                if (f >= s.len) {
+                    used = s.len;
+                    break :blk Key.ignore;
+                }
+                used = f + 1;
+                break :blk switch (s[f]) {
+                    'A' => .up,
+                    'B' => .down,
+                    'C' => .right,
+                    'D' => .left,
+                    else => Key.ignore, // home/end/pgup/… : consume, don't quit
+                };
+            }
+            // SS3 (application cursor keys): st-256color sends ESC O A/B/C/D for arrows.
+            if (s.len >= 3 and s[0] == 0x1b and s[1] == 'O') {
                 used = 3;
                 break :blk switch (s[2]) {
                     'A' => .up,
                     'B' => .down,
                     'C' => .right,
                     'D' => .left,
-                    else => .esc,
+                    else => Key.ignore,
                 };
             }
             break :blk switch (s[0]) {
@@ -217,7 +236,8 @@ pub const Terminal = struct {
 fn completeEscape(s: []const u8) bool {
     if (s.len == 1) return false;
     if (s[0] != 0x1b) return true;
-    if (s.len >= 2 and s[1] != '[') return true;
+    if (s[1] == 'O') return s.len >= 3; // SS3 needs one more byte (ESC O <final>)
+    if (s[1] != '[') return true;
     var i: usize = 2;
     while (i < s.len) : (i += 1) {
         const c = s[i];

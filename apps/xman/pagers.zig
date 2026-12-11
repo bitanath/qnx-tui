@@ -136,7 +136,7 @@ const PagerCtx = struct {
         render(self.ui, s.scratch(), self.body_node, self.footer_node, self.disp, self.offset, self.body_h, self.pages, self.o) catch {};
     }
 
-    fn handleKey(self: *PagerCtx, s: *session.Session, key: terminal.Key) bool {
+    pub fn handleKey(self: *PagerCtx, s: *session.Session, key: terminal.Key) bool {
         switch (key) {
             .up => self.offset = if (self.offset > 0) self.offset - 1 else 0,
             .down => self.offset = @min(self.offset + 1, self.max_top),

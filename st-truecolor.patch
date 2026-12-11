@@ -1,0 +1,20 @@
+diff --git a/screen.c b/screen.c
+index e741317..0f10c77 100644
+--- a/screen.c
++++ b/screen.c
+@@ -264,7 +264,14 @@ set_colour(int const id)
+ {
+     colour_t    colour;
+ 
+-    if (id > 256) {
++    if (IS_TRUECOL(id)) {
++        // 24-bit direct colour: TRUECOLOR(r,g,b) sets bit 24 (see st.h).
++        // Without this the value falls through to the role-index branch below
++        // and indexes `colours[]` millions out of bounds (segfault).
++        colour.red   = (double)((id >> 16) & 0xff) / 255.0;
++        colour.green = (double)((id >>  8) & 0xff) / 255.0;
++        colour.blue  = (double)( id        & 0xff) / 255.0;
++    } else if (id > 256) {
+         // Using a role name (foreground, background, etc.).
+         // These are stored after the first 16 colours.
+         int const index = id - (256 - 16);

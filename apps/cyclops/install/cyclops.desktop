@@ -1,6 +1,7 @@
 [Desktop Entry]
 Name=Cyclops
 Comment=Open-vocabulary camera (type an instruction in the window)
-Exec=/system/bin/on -d /data/qnxgui/cyclops --unit 2
+Exec=/proc/boot/on -d /data/qnxgui/bin/cyclops --unit 2
 Icon=/data/qnxgui/icons/cyclops_icon.png
+Singleton=Y
 Categories=Utilities

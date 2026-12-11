@@ -50,18 +50,26 @@ virtual camera (file_camera MOV) ────┘                                
   single-token (decode) path also routes through the batched row-parallel GEMM. The
   engine's worker pool is a process-wide singleton, so the detector and the LFM parse are
   serialized by a lock.
-- **Box tracking:** because a detection is ~1.8s old by the time it lands, a cheap
-  per-frame **template-match tracker** keeps each box on its object: predict with
-  velocity, best-SAD search in a 1/4-res grayscale frame (wide window on the first frame
-  after a lock, tight once locked), EMA-smooth. Templates come from the anchor frame (the
-  one the detector ran on). **Every** detected box gets its own independent track — with
-  `det n=23` all 23 are matched and drawn each frame — up to **`TRK_MAX = 64`**
-  concurrent (`g_patch` is `64 × 40×40`). A box smaller than 4 px at the tracker scale
-  (≈16 px, `w < ~0.025` normalized) is too small to match reliably and is skipped. The
-  set is **re-seeded on every detection** (fresh templates from the new anchor frame), so
-  there is no cross-detection identity or drift. Cost scales with the count: ~0.6 ms/frame
-  for ~23 tracks once locked, ~4 ms/frame during the mid window, and one wider re-acquire
-  frame right after each lock.
+- **Box tracking:** a detection is ~1.8s old by the time it lands, so the boxes it returns
+  are stale. A lightweight per-frame **NCC (normalised cross-correlation) patch tracker**
+  keeps each box glued to its object between detections: predict the centre with its
+  velocity, match a **small** patch (≤16 px) in a grayscale frame over a narrow search
+  window, refine the peak to sub-pixel, EMA-smooth. NCC (not SAD) is invariant to the
+  feed's brightness/contrast, which is what made the old SAD tracker drift off-object. A
+  **small patch at full resolution** keeps the local edges/corners that discriminate the
+  object (a big patch at low resolution averages them away), and it stays cheap because
+  NCC cost grows with the patch×window area.
+  - A detection batch is **associated** with the live tracks (nearest track predicted back
+    across the ~1.8s detection latency using its velocity), not wiped: matched tracks keep
+    running, unmatched detections become new tracks (seeded with the mean velocity of the
+    locked tracks so a car that moved during the latency still locks on the first frame).
+    This removes the old per-detection jump.
+  - Every painted box is tagged with the **highlight name + tracker confidence** (e.g.
+    `cars 83%`); a track below `CONF_MIN` (NCC peak) is **not painted at all**, and is
+    dropped after `MISS_MAX` unpainted frames. Up to `TRK_MAX = 64` concurrent tracks.
+  - `CYCLOPS_PROFILE=1` logs FPS + tracker ms + mean confidence every ~2s; `CYCLOPS_TRK_SCALE`
+    (1/2/4) trades accuracy for a cheaper grayscale pass; `CYCLOPS_RAW=1` draws the raw
+    (stale) detector boxes for comparison.
 - **Clearing:** typing `clear` / `remove boxes` / `clear tracking` (or any instruction the
   LFM maps to `action: "clear"`) stops detection and drops the boxes.
 
@@ -78,19 +86,26 @@ The demo plays a video as a `file_camera` sensor unit. Build the uncompressed MO
 (raw argb, no on-target codec) and deploy it to the camera roll:
 
 ```bash
-./apps/cyclops/vcam.sh python/cars_and_bike_video.mp4 python/vcam.mov
+./apps/cyclops/vcam.sh python/cars_and_bike_video.mp4 python/vcam.mov   # generic
 ```
+
+`install.sh` deploys `python/vcam_bike.mov` by default, so the `"spot a bike"` example
+works out of the box; override the feed with `VCAM_MOV=… ./apps/cyclops/install/install.sh`.
 
 ## Build & run
 
 ```bash
 ./scripts/build.sh --app cyclops          # bakes LFM + Falcon F16
-./scripts/desktop.sh                      # boot the GL desktop (VNC)
-./apps/cyclops/install/install.sh         # deploy binary + MOV + sensor conf + icon
-# click the Cyclops icon in VNC, or:
+./tests/desktop.sh                        # boot the GL desktop (VNC): Cyclops icon + live vcam feed
 ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1
-/data/qnxgui/cyclops --unit 2             # then type an instruction
+cyclops --unit 2                          # then type an instruction
 ```
+
+`tests/desktop.sh` calls `apps/cyclops/install/install.sh` on every boot, which deploys the
+Cyclops icon and starts the virtual-camera `sensor` stack, so the icon in the QNX Sample
+Applications row is clickable right away. `install.sh` is idempotent — it re-uses the guest's
+cyclops binary / MOV when they're unchanged (only the one-time pieces — the binary, the
+sensor-framework libs, the MOV — are pushed when missing), so a boot re-run is cheap.
 
 `install.sh` starts the sensor service as
 `sensor -U 521:521 -r /data/share/sensor -c /data/qnxgui/sensor_cyclops.conf`

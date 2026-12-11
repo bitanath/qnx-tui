@@ -6,6 +6,7 @@ const tfm = @import("tfm.zig");
 const mats = @import("mats.zig");
 const genny = @import("genny.zig");
 const falcon = @import("falcon.zig");
+pub const vis = @import("vis.zig");
 const c = @import("constants.zig");
 const dec = @import("decisions.zig");
 // const hyper = @import("accelerator.zig");

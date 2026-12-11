@@ -331,7 +331,7 @@ docker exec qnx-qsc bash -c "
   for b in $UI_BINS; do
     echo \"   linking \$b\"
     XLIB=''
-    case \"\$b\" in cyclops) XLIB='-lscreen -lslog2' ;; esac
+    case \"\$b\" in xman) XLIB='-lslog2' ;; cyclops) XLIB='-lscreen -lslog2' ;; esac
     qcc -V$QCC_V '$CB/obj/'\$b'_$ARCH.o' \$UI_OBJS \$XLIB -o '$CB/bin/'\$b'_$ARCH' -lm -lc++ -lsocket -lslog2parse
   done
 
@@ -422,7 +422,7 @@ for n in "${APPS[@]}"; do
     # HACK we add TWO llms to the blob markers and load using embedded files zig $QNX_AGENT_MODEL_LFM / $QNX_AGENT_MODEL_FALCON (approach B).
     read -r _ lfmfile <<<"$(model_fields LFM)"
     read -r _ falconfile <<<"$(model_fields FALCON)"
-    bake_multi cyclops lfm "$lfmfile" falcon "$falconfile"
+    bake_multi cyclops lfm "$lfmfile" falcon "$falconfile" nanotrack "python/nanotrack/nanotrack_v3.bin"
   elif [ "$n" = xman ]; then
     # HACK GLiDE-2B decision model ("glide") + the command database ("cmds") -> load using embedded files
     read -r _ amfile <<<"$(model_fields GLIDE2B)"

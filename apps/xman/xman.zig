@@ -20,7 +20,7 @@ pub const io = io_threaded.io();
 const GEN_TOKENS: i32 = 8; // decision models don't generate; keep the create call tiny.
 
 /// *Model, derived the same way interface/app/llms.zig does (the struct is private to agents).
-const ModelPtr = @typeInfo(@TypeOf(e.model_create)).@"fn".return_type.?.optional.child;
+const ModelPtr = @typeInfo(@typeInfo(@TypeOf(e.model_create)).@"fn".return_type.?).optional.child;
 
 const STATUS = "xman · " ++ build_model.name ++ " · QNX aarch64le";
 
@@ -38,6 +38,60 @@ const VIEW_CAP: usize = 8 << 20;
 const O_RDONLY: c_int = 0;
 const O_NONBLOCK: c_int = 0o200;
 const F_OK: c_int = 0;
+const O_WRONLY: c_int = 0o1;
+const O_CREAT: c_int = 0o400;
+const O_TRUNC: c_int = 0o1000;
+
+extern "c" fn signal(sig: c_int, handler: ?*const fn (c_int) callconv(.c) void) ?*const fn (c_int) callconv(.c) void;
+const SIGILL: c_int = 4;
+const SIGABRT: c_int = 6;
+const SIGFPE: c_int = 8;
+const SIGBUS: c_int = 10;
+const SIGSEGV: c_int = 11;
+
+// Diagnostics: a ReleaseFast build has no safety checks, so an out-of-bounds or
+// null deref is a raw fault, not a Zig panic. The fatal-signal handler records
+// the signal to /data/qnxgui/xman.log (and everything else goes to slog2), so a
+// crash can be diagnosed from off-target.
+var g_crash_fd: c_int = -1;
+
+fn crashWrite(s: []const u8) void {
+    if (g_crash_fd >= 0) _ = std.c.write(g_crash_fd, s.ptr, s.len);
+}
+
+fn fatalSignal(sig: c_int) callconv(.c) void {
+    var buf: [48]u8 = undefined;
+    crashWrite(std.fmt.bufPrint(&buf, "xman: FATAL signal {d}\n", .{sig}) catch "xman: FATAL signal\n");
+    _exit(128 + sig);
+}
+
+fn initDiag(argv: [*]const [*:0]const u8, argc: c_int) void {
+    g_crash_fd = open("/data/qnxgui/xman.log", O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
+    _ = signal(SIGSEGV, fatalSignal);
+    _ = signal(SIGBUS, fatalSignal);
+    _ = signal(SIGABRT, fatalSignal);
+    _ = signal(SIGILL, fatalSignal);
+    _ = signal(SIGFPE, fatalSignal);
+    kits.logInit("xman");
+    var lb: [256]u8 = undefined;
+    var n: usize = 0;
+    const cnt: usize = @intCast(argc);
+    var i: usize = 0;
+    while (i < cnt) : (i += 1) {
+        const a = std.mem.span(argv[i]);
+        if (n + 1 >= lb.len) break;
+        const use = @min(a.len, lb.len - 1 - n);
+        @memcpy(lb[n .. n + use], a[0..use]);
+        n += use;
+        if (i + 1 < cnt and n + 1 < lb.len) {
+            lb[n] = ' ';
+            n += 1;
+        }
+    }
+    crashWrite(lb[0..n]);
+    crashWrite("\n");
+    kits.log(kits.slog2.Severity.info, "xman: start: {s}", .{lb[0..n]});
+}
 
 /// Read up to `cap` bytes of `path` (O_NONBLOCK), or null if it can't be opened.
 fn readCapped(arena: std.mem.Allocator, path: []const u8, cap: usize) ?[]u8 {
@@ -92,7 +146,7 @@ const ShellCtx = struct {
     hd: views.header.Views = .{},
     ft: views.foot.Views = .{},
 
-    fn handleKey(self: *ShellCtx, s: *session.Session, key: terminal.Key) bool {
+    pub fn handleKey(self: *ShellCtx, s: *session.Session, key: terminal.Key) bool {
         switch (key) {
             .esc, .ctrl_c, .ctrl_q => return false,
             .char => |c| if (c == 'q') return false,
@@ -112,6 +166,7 @@ const ShellCtx = struct {
 };
 
 fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size, label: []const u8, body: []const u8) !void {
+    kits.log(kits.slog2.Severity.info, "xman: shell start {d}x{d}", .{ size.w, size.h });
     var s = try session.Session.open(gpa, io, size);
     defer s.deinit();
 
@@ -265,6 +320,7 @@ fn work() void {
 
 fn runViewer(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Size) void {
     const path = if (g_args.force_doc) g_args.doc else g_args.file;
+    kits.log(kits.slog2.Severity.info, "xman: viewer path={s} tty={d}", .{ path, @as(u8, @intFromBool(terminal.isTty(1))) });
 
     // Piped stdin with no file is plain text.
     if (path.len == 0 or std.mem.eql(u8, path, "-")) {
@@ -352,10 +408,11 @@ fn workAsk(arena: std.mem.Allocator) void {
         kits.note("xman: empty question after sanitisation\n", .{});
         _exit(2);
     }
-    kits.dbg("xman: ask={s}\n", .{clean});
+    kits.log(kits.slog2.Severity.info, "xman: ask \"{s}\"", .{clean});
 
     var spinner = kits.Spinner{};
     spinner.start();
+    kits.log(kits.slog2.Severity.info, "xman: loading decision model", .{});
     const model = loadDecisionModel() orelse {
         spinner.stop();
         kits.note("xman: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
@@ -484,6 +541,7 @@ fn showPager(opts: pager.Options) void {
     }
     const gpa = std.heap.page_allocator;
     const size = terminal.size();
+    kits.log(kits.slog2.Severity.info, "xman: pager start lines={d} {d}x{d}", .{ opts.lines.len, size.w, size.h });
     pager.run(gpa, io, size, opts) catch |e2| {
         kits.note("xman: pager failed ({s})\n", .{@errorName(e2)});
         _exit(1);
@@ -499,6 +557,7 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         kits.out(USAGE);
         return 2;
     };
+    initDiag(argv, argc);
     const t = std.Thread.spawn(.{ .stack_size = 1 << 29 }, workThread, .{}) catch {
         kits.err("xman: thread spawn failed\n");
         return 1;
