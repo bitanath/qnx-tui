@@ -226,9 +226,11 @@ for n in "${APPS[@]}"; do
         "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" \
         "${SESSION_MODULE[@]}" "${KITS[@]}" "${INTENT[@]}" ) ;;
     cyclops)
-      ROOT_DEPS=( --dep agents --dep model --dep llms --dep qnx_slog2 )
-      MORE=( -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
-      EXTRA=() ;;
+      ROOT_DEPS=( --dep agents --dep model --dep llms --dep qnx_slog2 \
+        --dep dsl --dep components --dep views --dep scene --dep terminal --dep width )
+      MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
+      EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
+        "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" ) ;;
     *)
       ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep kits )

@@ -5,8 +5,14 @@ const std = @import("std");
 const e = @import("agents");
 const build_model = @import("model");
 const llms = @import("llms");
+const dsl = @import("dsl");
+const components = @import("components");
+const scene_mod = @import("scene");
+const views = @import("views");
+const width = @import("width");
 const slog = @import("qnx_slog2");
 const track_geometry = @import("tracker.zig");
+const tracking = @import("utility.zig");
 
 pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 4096 };
 
@@ -336,25 +342,6 @@ var g_vf_logged: bool = false; // one-shot log of the camera format
 var g_frame_lock: std.atomic.Mutex = .unlocked;
 var g_snap: [MAX_FRAME_W * MAX_FRAME_H * 3]u8 = undefined;
 
-const TRACK_FRAME_W: usize = MAX_FRAME_W;
-const TRACK_FRAME_H: usize = MAX_FRAME_H;
-const TRACK_FRAME_BYTES = TRACK_FRAME_W * TRACK_FRAME_H * 3;
-const TRACK_HISTORY_CAP: usize = 300;
-const TrackFrameMeta = struct {
-    valid: bool = false,
-    gen: u32 = 0,
-    time_ns: u64 = 0,
-    w: usize = 0,
-    h: usize = 0,
-    len: usize = 0,
-};
-var g_track_history_meta: [TRACK_HISTORY_CAP]TrackFrameMeta = @splat(.{});
-var g_track_history_data: []u8 = &.{};
-var g_track_history_stride: usize = 0;
-var g_track_history_disabled = false;
-var g_track_input: [TRACK_FRAME_BYTES]u8 = undefined;
-var g_track_anchor: [TRACK_FRAME_BYTES]u8 = undefined;
-
 //FIXME: - async (main loop <-> detect worker) since takes ~1.8s per detect it hands to worker thread and keeps rendering at camera rate worker publishes when done
 var g_det_mutex: std.atomic.Mutex = .unlocked;
 var g_det_req: u32 = 0;
@@ -364,97 +351,32 @@ var g_det_submit_gen: u32 = 0;
 var g_det_submit_query_gen: u32 = 0;
 var g_det_done_query_gen: u32 = 0;
 var g_det_submit_time_ns: u64 = 0;
+var g_det_done_complete_ns: u64 = 0;
 var g_det_frame_idx: u32 = 0;
 var g_det_time_s: f32 = 0;
-var g_det_done_ns = std.atomic.Value(u64).init(0);
+// HUD age starts when a validated result is accepted for display, never when
+// an unvalidated worker result completes.
+var g_det_ui_accept_ns = std.atomic.Value(u64).init(0);
 var g_frame_time_ns: u64 = 0;
 var g_t0_ns: u64 = 0;
 var g_detect_ms: u64 = 0;
 var g_last_det_ns: u64 = 0;
 
-//FIXME: - NanoTrack V3 trackers as an aux for the Falcon Perception 0.5 fps detector... keeps boxes looking smooth as butter
-const MAX_VT = 24;
-const VTrack = struct {
-    st: e.vis.State = .{},
-    active: bool = false,
-    has_result: bool = false,
-    t_s: f32 = 0,
-    conf: f32 = 0,
-    cx: f32 = 0,
-    cy: f32 = 0,
-    w: f32 = 0,
-    h: f32 = 0,
-    vx: f32 = 0,
-    vy: f32 = 0,
-    last_ns: u64 = 0,
-    catchup: bool = false,
-    query_generation: u32 = 0,
-};
-var g_vt: ?*e.vis.Tracker = null;
-
-//FIXME pool of trackers to allow parallel across multiple cores
-const VT_POOL = 6;
-var g_vt_pool: [VT_POOL]?*e.vis.Tracker = @splat(null);
-var g_vtracks: [MAX_VT]VTrack = @splat(VTrack{});
-var g_n_vt: usize = 0;
-var g_batch_on = false; //FIXME batch the search backbone (false here) but CYCLOPS_BATCH=1 enables
-var g_vis: [MAX_VT]usize = @splat(0);
-var g_n_vis: usize = 0;
-
-var g_det_serial: u32 = 0;
+// Detection request/result storage stays with the detector worker lifecycle.
 var g_det_frame: [MAX_FRAME_W * MAX_FRAME_H * 3]u8 = undefined;
 var g_det_w: usize = 0;
 var g_det_h: usize = 0;
 var g_det_qz: [65]u8 = undefined;
 var g_det_qz_done: [65]u8 = @splat(0);
 var g_refresh_spin: usize = 0;
-var g_det_n: isize = -1;
+var g_det_result_out: [64]e.Box = undefined;
+var g_det_result_n: isize = -1;
+var g_det_n: isize = -1; // accepted/displayed detections; main thread only
 
 var g_alert_armed = true;
 var g_det_out: [64]e.Box = undefined;
 
 var g_engine_lock: std.atomic.Mutex = .unlocked; //FIXME Lock between Falcon thread and LFM parse thread
-
-//MARK: - box tracker (per-frame NCC patch match, main thread)
-var g_trk_scale: usize = 1; // 1 = full res; 2/4 = 1/2, 1/4 res
-const TRK_MAX = 64;
-const TRK_PATCH_MAX = 48; // max patch edge, in tracker px (use most of the box)
-const TRK_MIN_SRC: usize = 24; // min patch edge, in *source* px (below this too little texture)
-const TRK_R_SRC: usize = 10; // per-frame search radius, in source px (~ the px/frame a car moves)
-const TRK_R_ACQ_SRC: usize = 320; // NEW-track acquire radius, in source px (near-global)
-const TRK_ACQ_STEP: isize = 12; // coarse-acquire step (px); a fine pass follows
-const TRACK_CONF_MIN: f32 = 0.9; // suppress uncertain tracks in association, updates, and rendering
-const DASH: usize = 4; // dashed detection-box pattern: 4 px drawn, 4 px skipped per edge
-const NMS_IOU: f32 = 0.5; // tracked boxes overlapping more than this are duplicates
-const MISS_MAX = 10; // frames an unconfident track coasts before it is dropped
-const VEL_EMA: f32 = 0.45; // velocity smoothing
-const TMPL_EMA: f32 = 0.12; // template refresh rate while confidently locked
-
-const Track = struct {
-    x: f32 = 0,
-    y: f32 = 0,
-    w: f32 = 0,
-    h: f32 = 0,
-    vx: f32 = 0,
-    vy: f32 = 0,
-    ax: f32 = 0, // anchor-time centre (for a latency-based velocity estimate)
-    ay: f32 = 0,
-    lat: f32 = 0, // detection latency in frames at the last (re)anchor
-    age: u32 = 0,
-    miss: u32 = 0,
-    det_serial: u32 = 0, // last detection batch that confirmed this track
-    conf: f32 = 0,
-    tpx: usize = 0,
-    tpy: usize = 0,
-    tmean: f32 = 0,
-    tnorm: f32 = 0, // sum of (template - mean)^2
-    slot: usize = 0,
-};
-
-var g_tracks: [TRK_MAX]Track = @splat(Track{});
-var g_n_tracks: usize = 0; // main thread owns this
-var g_patch: [TRK_MAX * TRK_PATCH_MAX * TRK_PATCH_MAX]u8 = undefined;
-var g_gray: [MAX_FRAME_W * MAX_FRAME_H]u8 = undefined;
 
 //TODO Test hook: CYCLOPS_DUMP=<N> writes every Nth live render frame (tracks + the last Falcon boxes as a reference)
 var g_dump_every: usize = 0;
@@ -467,16 +389,8 @@ var g_dump_src_every: usize = 0;
 var g_dump_src_seq: usize = 0;
 var g_dump_anchor_buf: [MAX_FRAME_W * MAX_FRAME_H * 3]u8 = undefined;
 
-//TODO Diagnostic with CYCLOPS_PROFILE=1, log FPS + tracker ms + mean confidence to slog every ~2s (to verify the frame budget and tune resolution/patch size live).
+//TODO Diagnostic with CYCLOPS_PROFILE=1, log FPS, normal tracker time, history catch-up time, and mean confidence every ~2s.
 var g_profile = false;
-var g_prof_frames: u64 = 0;
-var g_prof_track_ns: u64 = 0;
-var g_prof_frame_ns: u64 = 0;
-var g_prof_conf_sum: f64 = 0;
-var g_prof_tracks: u64 = 0;
-var g_prof_last_ns: u64 = 0;
-
-var g_tmpl_refresh = true;
 
 const InstructionResult = struct {
     generation: u32 = 0,
@@ -554,25 +468,11 @@ fn windowSize() Dims {
     return .{ .w = g_win_w, .h = g_win_h };
 }
 
+const DASH: usize = 4; // dashed detection-box pattern: 4 px drawn, 4 px skipped per edge
+
 //TODO Utility function to Draw a box with normalised coords inside letterboxed video rect (ox, oy, vw, vh).
 fn drawBox(buf: [*]u8, stride: usize, w: usize, h: usize, ox: usize, oy: usize, vw: usize, vh: usize, bx: e.Box) void {
     drawBoxCol(buf, stride, w, h, ox, oy, vw, vh, bx, 255, 0, 255, 0);
-}
-
-fn boxIou(a: e.Box, b: e.Box) f32 {
-    const ax0 = a.x - a.w * 0.5;
-    const ax1 = a.x + a.w * 0.5;
-    const ay0 = a.y - a.h * 0.5;
-    const ay1 = a.y + a.h * 0.5;
-    const bx0 = b.x - b.w * 0.5;
-    const bx1 = b.x + b.w * 0.5;
-    const by0 = b.y - b.h * 0.5;
-    const by1 = b.y + b.h * 0.5;
-    const ix = @max(0.0, @min(ax1, bx1) - @max(ax0, bx0));
-    const iy = @max(0.0, @min(ay1, by1) - @max(ay0, by0));
-    const inter = ix * iy;
-    const uni = a.w * a.h + b.w * b.h - inter;
-    return if (uni > 0) inter / uni else 0;
 }
 
 /// Draw a box outline in the letterboxed video rect. `dash == 0` is solid;
@@ -632,9 +532,9 @@ fn drawHud(buf: [*]u8, stride: usize, w: usize, h: usize, query: []const u8, inp
         .highlight => "HIGHLIGHT",
         .clear => "CLEAR",
     };
-    const nbox: usize = if (g_n_vis > 0) g_n_vis else (if (g_n_vt == 0 and g_det_n > 0) @as(usize, @intCast(g_det_n)) else 0);
+    const nbox: usize = if (tracking.g_n_vis > 0) tracking.g_n_vis else (if (tracking.g_n_vt == 0 and g_det_n > 0) @as(usize, @intCast(g_det_n)) else 0);
     const line = if (nbox > 0) blk: {
-        const age = detectionAgeSeconds();
+        const age = tracking.detectionAgeSeconds(g_det_ui_accept_ns.load(.acquire), monotonicNowNs());
         break :blk std.fmt.bufPrint(&top, "{s}: {s}   |   {d:.0}s ago  ({d} boxes)", .{ verb, query, age, nbox }) catch "";
     } else std.fmt.bufPrint(&top, "{s}: {s}", .{ verb, query }) catch "";
     drawText(buf, stride, w, h, 4, 5, line, 2, 120, 240, 120);
@@ -682,40 +582,11 @@ fn dumpPPM(path: [*:0]const u8, rgb: []const u8, w: usize, h: usize) void {
     _ = std.c.write(fd, rgb.ptr, @min(n, rgb.len));
 }
 
-fn setRgbPixel(rgb: []u8, w: usize, x: usize, y: usize) void {
-    const i = (y * w + x) * 3;
-    rgb[i] = 0;
-    rgb[i + 1] = 255;
-    rgb[i + 2] = 0;
-}
-
-fn drawBoxOnRgb(rgb: []u8, w: usize, h: usize, box: e.Box) void {
-    if (w == 0 or h == 0 or box.w <= 0 or box.h <= 0 or
-        !std.math.isFinite(box.x) or !std.math.isFinite(box.y) or
-        !std.math.isFinite(box.w) or !std.math.isFinite(box.h)) return;
-    const wf: f32 = @floatFromInt(w - 1);
-    const hf: f32 = @floatFromInt(h - 1);
-    const x0: usize = @intFromFloat(std.math.clamp((box.x - box.w / 2) * @as(f32, @floatFromInt(w)), 0, wf));
-    const y0: usize = @intFromFloat(std.math.clamp((box.y - box.h / 2) * @as(f32, @floatFromInt(h)), 0, hf));
-    const x1: usize = @intFromFloat(std.math.clamp((box.x + box.w / 2) * @as(f32, @floatFromInt(w)), 0, wf));
-    const y1: usize = @intFromFloat(std.math.clamp((box.y + box.h / 2) * @as(f32, @floatFromInt(h)), 0, hf));
-    var x = x0;
-    while (x <= x1) : (x += 1) {
-        setRgbPixel(rgb, w, x, y0);
-        setRgbPixel(rgb, w, x, y1);
-    }
-    var y = y0;
-    while (y <= y1) : (y += 1) {
-        setRgbPixel(rgb, w, x0, y);
-        setRgbPixel(rgb, w, x1, y);
-    }
-}
-
 fn dumpPPMWithBoxes(path: [*:0]const u8, rgb: []const u8, w: usize, h: usize, boxes: []const e.Box) void {
     const n = w * h * 3;
     if (n > g_dump_anchor_buf.len or rgb.len < n) return;
     @memcpy(g_dump_anchor_buf[0..n], rgb[0..n]);
-    for (boxes) |box| drawBoxOnRgb(g_dump_anchor_buf[0..n], w, h, box);
+    for (boxes) |box| track_geometry.drawBoxOnRgb(g_dump_anchor_buf[0..n], w, h, box);
     dumpPPM(path, g_dump_anchor_buf[0..n], w, h);
 }
 
@@ -751,324 +622,6 @@ fn maybeDumpFrame(dst: [*]const u8, stride: usize, w: usize, h: usize) void {
 }
 
 //MARK: - NanoTrack V3 tracker always runs on the main thread and its nano so it doesnt matter lol
-
-fn clearTrackers() void {
-    var i: usize = 0;
-    while (i < g_n_vt) : (i += 1) {
-        if (g_vtracks[i].st.zf.len > 0) std.heap.c_allocator.free(g_vtracks[i].st.zf);
-        g_vtracks[i].st.zf = &.{};
-    }
-    g_n_vt = 0; //TODO Free every tracker's template buffer.
-}
-
-const TrackImage = struct { w: usize, h: usize, len: usize };
-const TrackFrame = struct { bytes: []const u8, w: usize, h: usize, time_ns: u64 };
-
-fn resizeTrackRGB(dst: []u8, rgb: []const u8, w: usize, h: usize) TrackImage {
-    if (w == 0 or h == 0) return .{ .w = 0, .h = 0, .len = 0 };
-    const wf: f32 = @floatFromInt(w);
-    const hf: f32 = @floatFromInt(h);
-    const sx = @as(f32, @floatFromInt(TRACK_FRAME_W)) / wf;
-    const sy = @as(f32, @floatFromInt(TRACK_FRAME_H)) / hf;
-    const scale = @min(1.0, @min(sx, sy));
-    const tw = @max(1, @as(usize, @intFromFloat(@floor(wf * scale + 0.5))));
-    const th = @max(1, @as(usize, @intFromFloat(@floor(hf * scale + 0.5))));
-    const len = tw * th * 3;
-    if (tw == w and th == h) {
-        @memcpy(dst[0..len], rgb[0..len]);
-        return .{ .w = tw, .h = th, .len = len };
-    }
-
-    var oy: usize = 0;
-    while (oy < th) : (oy += 1) {
-        const y0 = oy * h / th;
-        const y1 = @max(y0 + 1, (oy + 1) * h / th);
-        var ox: usize = 0;
-        while (ox < tw) : (ox += 1) {
-            const x0 = ox * w / tw;
-            const x1 = @max(x0 + 1, (ox + 1) * w / tw);
-            var sum = [3]usize{ 0, 0, 0 };
-            var n: usize = 0;
-            var sy0 = y0;
-            while (sy0 < y1) : (sy0 += 1) {
-                var sx0 = x0;
-                while (sx0 < x1) : (sx0 += 1) {
-                    const p = (sy0 * w + sx0) * 3;
-                    sum[0] += rgb[p];
-                    sum[1] += rgb[p + 1];
-                    sum[2] += rgb[p + 2];
-                    n += 1;
-                }
-            }
-            const d = (oy * tw + ox) * 3;
-            dst[d] = @intCast(sum[0] / n);
-            dst[d + 1] = @intCast(sum[1] / n);
-            dst[d + 2] = @intCast(sum[2] / n);
-        }
-    }
-    return .{ .w = tw, .h = th, .len = len };
-}
-
-fn storeTrackHistory(gen: u32, time_ns: u64, image: []const u8, w: usize, h: usize) void {
-    if (g_track_history_disabled) return;
-    const len = w * h * 3;
-    if (w == 0 or h == 0 or w > TRACK_FRAME_W or h > TRACK_FRAME_H or len > TRACK_FRAME_BYTES or image.len < len) return;
-    if (g_track_history_stride != 0 and g_track_history_stride != len) {
-        std.heap.c_allocator.free(g_track_history_data);
-        g_track_history_data = &.{};
-        g_track_history_stride = 0;
-        @memset(&g_track_history_meta, .{});
-    }
-    if (g_track_history_data.len == 0) {
-        g_track_history_data = std.heap.c_allocator.alloc(u8, TRACK_HISTORY_CAP * len) catch {
-            g_track_history_disabled = true;
-            g_app.log.log(slog.Severity.warning, "cyclops: tracker frame history allocation failed; stale-anchor catch-up disabled", .{});
-            return;
-        };
-        g_track_history_stride = len;
-        @memset(&g_track_history_meta, .{});
-    }
-    const slot: usize = @as(usize, @intCast(gen)) % TRACK_HISTORY_CAP;
-    const dst = g_track_history_data[slot * g_track_history_stride ..][0..len];
-    @memcpy(dst, image[0..len]);
-    g_track_history_meta[slot] = .{ .valid = true, .gen = gen, .time_ns = time_ns, .w = w, .h = h, .len = len };
-}
-
-fn trackHistoryFrame(gen: u32) ?TrackFrame {
-    if (g_track_history_data.len == 0) return null;
-    const slot: usize = @as(usize, @intCast(gen)) % TRACK_HISTORY_CAP;
-    const meta = g_track_history_meta[slot];
-    if (!meta.valid or meta.gen != gen or meta.len == 0) return null;
-    const bytes = g_track_history_data[slot * g_track_history_stride ..][0..meta.len];
-    return .{ .bytes = bytes, .w = meta.w, .h = meta.h, .time_ns = meta.time_ns };
-}
-
-fn seedNanoTrack(vt: *e.vis.Tracker, anchor_img: []const u8, W: usize, H: usize, b: e.Box, t_s: f32, query_generation: u32, color_vehicle: bool) ?VTrack {
-    const wf: f32 = @floatFromInt(W);
-    const hf: f32 = @floatFromInt(H);
-    const seed = if (color_vehicle)
-        track_geometry.paddedVehicleSeed(.{ .x = b.x, .y = b.y, .w = b.w, .h = b.h })
-    else
-        track_geometry.CenterBox{ .x = b.x, .y = b.y, .w = b.w, .h = b.h };
-    const bw = seed.w * wf;
-    const bh = seed.h * hf;
-    if (bw < 8 or bh < 8) return null;
-    const px = seed.x * wf - bw / 2;
-    const py = seed.y * hf - bh / 2;
-    const st = e.vis.initTemplate(vt, anchor_img, W, H, px, py, bw, bh, std.heap.c_allocator) catch return null;
-    return .{
-        .st = st,
-        .active = true,
-        .t_s = t_s,
-        .conf = 0,
-        .cx = seed.x,
-        .cy = seed.y,
-        .w = seed.w,
-        .h = seed.h,
-        .catchup = color_vehicle,
-        .query_generation = query_generation,
-    };
-}
-
-//FIXME Matched NanoTrack states stay at current positions instead of snapping back to the old detector frame
-fn reinitTrackers(anchor_img: []const u8, W: usize, H: usize, boxes: []const e.Box, t_s: f32, query_generation: u32, query: []const u8) void {
-    const vt = g_vt orelse return;
-    const wf: f32 = @floatFromInt(W);
-    const hf: f32 = @floatFromInt(H);
-    const now = nowNs();
-    const now_s = if (now > g_t0_ns) @as(f32, @floatFromInt(now - g_t0_ns)) / 1e9 else t_s;
-    const latency_s = @max(0.0, now_s - t_s);
-    const old_n = g_n_vt;
-    var used: [MAX_VT]bool = @splat(false);
-    var replaced: [MAX_VT]bool = @splat(false);
-    var next: [MAX_VT]VTrack = @splat(VTrack{});
-    var next_n: usize = 0;
-
-    for (boxes) |b| {
-        if (next_n >= MAX_VT) break;
-        if (!track_geometry.validNormalizedBox(.{ .x = b.x, .y = b.y, .w = b.w, .h = b.h })) continue;
-        const bw = b.w * wf;
-        const bh = b.h * hf;
-        if (bw < 8 or bh < 8) continue;
-        const diag = @sqrt(b.w * b.w + b.h * b.h);
-        const gate = std.math.clamp(0.7 * diag + 0.035 * @min(latency_s, 3.0), 0.07, 0.22);
-        var best_idx: ?usize = null;
-        var best_dist = gate;
-        for (g_vtracks[0..old_n], 0..) |old, oi| {
-            if (used[oi] or !old.active or old.conf < TRACK_CONF_MIN) continue;
-            const dx = (old.cx - old.vx * latency_s) - b.x;
-            const dy = (old.cy - old.vy * latency_s) - b.y;
-            const dist = @sqrt(dx * dx + dy * dy);
-            if (dist < best_dist) {
-                best_idx = oi;
-                best_dist = dist;
-            }
-        }
-        if (best_idx) |oi| {
-            used[oi] = true;
-            if (track_geometry.isColorQualifiedVehicleQuery(query) and g_vtracks[oi].query_generation != query_generation) {
-                if (seedNanoTrack(vt, anchor_img, W, H, b, t_s, query_generation, true)) |seeded| {
-                    replaced[oi] = true;
-                    next[next_n] = seeded;
-                    next[next_n].vx = g_vtracks[oi].vx;
-                    next[next_n].vy = g_vtracks[oi].vy;
-                    next_n += 1;
-                    continue;
-                }
-            }
-            next[next_n] = g_vtracks[oi];
-            next[next_n].t_s = t_s;
-            next[next_n].catchup = false;
-            next[next_n].query_generation = query_generation;
-            next_n += 1;
-            continue;
-        }
-
-        if (seedNanoTrack(vt, anchor_img, W, H, b, t_s, query_generation, track_geometry.isColorQualifiedVehicleQuery(query))) |seeded| {
-            next[next_n] = seeded;
-            next_n += 1;
-        }
-    }
-
-    for (g_vtracks[0..old_n], 0..) |old, oi| {
-        if ((!used[oi] or replaced[oi]) and old.st.zf.len > 0) std.heap.c_allocator.free(old.st.zf);
-    }
-    g_vtracks = next;
-    g_n_vt = next_n;
-}
-
-fn updateVTrack(vt: *VTrack, r: e.vis.TrackResult, W: usize, H: usize, now: u64) void {
-    if (!std.math.isFinite(r.x) or !std.math.isFinite(r.y) or !std.math.isFinite(r.w) or !std.math.isFinite(r.h) or !std.math.isFinite(r.score) or r.w < 8 or r.h < 8 or r.w > @as(f32, @floatFromInt(W)) * 1.2 or r.h > @as(f32, @floatFromInt(H)) * 1.2) {
-        vt.conf = 0;
-        vt.has_result = false;
-        vt.last_ns = 0;
-        return;
-    }
-    const wf: f32 = @floatFromInt(W);
-    const hf: f32 = @floatFromInt(H);
-    const nx = (r.x + r.w / 2) / wf;
-    const ny = (r.y + r.h / 2) / hf;
-    if (r.score < TRACK_CONF_MIN) {
-        vt.conf = r.score;
-        vt.has_result = true;
-        vt.cx = nx;
-        vt.cy = ny;
-        vt.w = r.w / wf;
-        vt.h = r.h / hf;
-        vt.last_ns = 0;
-        return;
-    }
-    if (vt.last_ns != 0 and now > vt.last_ns) {
-        const dt = @as(f32, @floatFromInt(now - vt.last_ns)) / 1e9;
-        if (dt > 0) {
-            const svx = std.math.clamp((nx - vt.cx) / dt, -2.0, 2.0);
-            const svy = std.math.clamp((ny - vt.cy) / dt, -2.0, 2.0);
-            vt.vx = 0.65 * vt.vx + 0.35 * svx;
-            vt.vy = 0.65 * vt.vy + 0.35 * svy;
-        }
-    }
-    vt.conf = r.score;
-    vt.has_result = true;
-    vt.cx = nx;
-    vt.cy = ny;
-    vt.w = r.w / wf;
-    vt.h = r.h / hf;
-    vt.last_ns = now;
-}
-
-fn acceptTrackResult(vt: *VTrack, r: e.vis.TrackResult, W: usize, H: usize, now: u64) void {
-    updateVTrack(vt, r, W, H, now);
-}
-
-//TODO Track a contiguous slice of the active trackers on one pool instance.
-fn trackRange(pi: usize, ids: []const usize, lo: usize, hi: usize, img: []const u8, W: usize, H: usize, now: u64) void {
-    const vt = g_vt_pool[pi] orelse return;
-    var p = lo;
-    while (p < hi) : (p += 1) {
-        const i = ids[p];
-        const r = e.vis.track(vt, &g_vtracks[i].st, img, W, H);
-        acceptTrackResult(&g_vtracks[i], r, W, H, now);
-    }
-}
-
-//TODO Run every active tracker on the current frame. Boxes are split across the tracker pool (one thread each) and joined before returning
-fn trackStep(img: []const u8, W: usize, H: usize, now: u64) void {
-    var ids: [MAX_VT]usize = undefined;
-    var n: usize = 0;
-    for (g_vtracks[0..g_n_vt], 0..) |track, i| {
-        if (!track.active) continue;
-        ids[n] = i;
-        n += 1;
-    }
-    if (n == 0) return;
-    if (g_batch_on) {
-        const vt = g_vt_pool[0] orelse return;
-        var states: [MAX_VT]e.vis.State = undefined;
-        var results: [MAX_VT]e.vis.TrackResult = undefined;
-        var base: usize = 0;
-        while (base < n) {
-            const count = @min(e.vis.BATCH_MAX, n - base);
-            for (0..count) |j| states[j] = g_vtracks[ids[base + j]].st;
-            e.vis.trackBatch(vt, img, W, H, states[0..count], results[0..count]);
-            for (0..count) |j| {
-                const i = ids[base + j];
-                g_vtracks[i].st = states[j];
-                acceptTrackResult(&g_vtracks[i], results[j], W, H, now);
-            }
-            base += count;
-        }
-        return;
-    }
-    const nthreads = @min(VT_POOL, n);
-    if (nthreads <= 1) {
-        trackRange(0, ids[0..n], 0, n, img, W, H, now);
-        return;
-    }
-    var th: [VT_POOL]?std.Thread = @splat(null);
-    var i: usize = 0;
-    while (i < nthreads) : (i += 1) {
-        const lo = i * n / nthreads;
-        const hi = (i + 1) * n / nthreads;
-        th[i] = std.Thread.spawn(.{ .stack_size = 4 * 1024 * 1024 }, trackRange, .{ i, ids[0..n], lo, hi, img, W, H, now }) catch null;
-        if (th[i] == null) trackRange(i, ids[0..n], lo, hi, img, W, H, now);
-    }
-    i = 0;
-    while (i < nthreads) : (i += 1) {
-        if (th[i]) |t| t.join();
-    }
-}
-
-//FIXME Catch up only trackers created from the stale detector anchor
-fn trackCatchupStep(img: []const u8, W: usize, H: usize, now: u64) void {
-    const vt = g_vt_pool[0] orelse return;
-    var i: usize = 0;
-    while (i < g_n_vt) : (i += 1) {
-        if (!g_vtracks[i].catchup) continue;
-        if (!g_vtracks[i].active) continue;
-        const r = e.vis.track(vt, &g_vtracks[i].st, img, W, H);
-        acceptTrackResult(&g_vtracks[i], r, W, H, now);
-    }
-}
-
-fn replayTrackerHistory(anchor_gen: u32, current_gen: u32) void {
-    const delta = current_gen -% anchor_gen;
-    if (delta == 0 or g_track_history_data.len == 0) {
-        for (g_vtracks[0..g_n_vt]) |*track| track.catchup = false;
-        return;
-    }
-    var pending = false;
-    for (g_vtracks[0..g_n_vt]) |track| pending = pending or (track.active and track.catchup);
-    if (!pending) return;
-    const first_offset: u32 = if (delta >= TRACK_HISTORY_CAP) delta - @as(u32, @intCast(TRACK_HISTORY_CAP - 1)) else 1;
-    var offset = first_offset;
-    while (offset <= delta) : (offset += 1) {
-        const wanted_gen = anchor_gen +% offset;
-        if (trackHistoryFrame(wanted_gen)) |frame| {
-            trackCatchupStep(frame.bytes, frame.w, frame.h, frame.time_ns);
-        }
-    }
-    for (g_vtracks[0..g_n_vt]) |*track| track.catchup = false;
-}
 
 fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const u8, action: Action, refreshing: bool) void {
     var arr: ?*anyopaque = null;
@@ -1124,7 +677,7 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
     }
 
     if (g_show_detection and !refreshing) {
-        const age = detectionAgeSeconds();
+        const age = tracking.detectionAgeSeconds(g_det_ui_accept_ns.load(.acquire), monotonicNowNs());
         var bi: usize = 0;
         while (bi < g_det_n) : (bi += 1) {
             const bx = g_det_out[bi];
@@ -1135,45 +688,11 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
         }
     }
 
-    g_n_vis = 0;
+    tracking.g_n_vis = 0;
     if (query.len > 0 and !refreshing) {
-        //TODO Candidate boxes: confident tracker boxes only.
-        var cand: [MAX_VT]usize = undefined;
-        var nc: usize = 0;
-        var i: usize = 0;
-        while (i < g_n_vt) : (i += 1) {
-            if (g_vtracks[i].active and g_vtracks[i].conf >= TRACK_CONF_MIN) {
-                cand[nc] = i;
-                nc += 1;
-            }
-        }
-        //TODO Highest confidence first (insertion sort; nc is tiny).
-        var s: usize = 1;
-        while (s < nc) : (s += 1) {
-            const ci = cand[s];
-            var b: usize = s;
-            while (b > 0 and g_vtracks[cand[b - 1]].conf < g_vtracks[ci].conf) : (b -= 1) cand[b] = cand[b - 1];
-            cand[b] = ci;
-        }
-        //FIXME Never paint more boxes than the detector reported (0 detections -> none) and drop overlaps so duplicate/drifted tracks cannot multiply.
-        const cap: usize = if (g_det_n < 0) nc else @min(nc, @as(usize, @intCast(g_det_n)));
-        for (cand[0..nc]) |ci| {
-            if (g_n_vis >= cap) break;
-            const bx = e.Box{ .x = g_vtracks[ci].cx, .y = g_vtracks[ci].cy, .h = g_vtracks[ci].h, .w = g_vtracks[ci].w, .score = 0 };
-            var dup = false;
-            for (g_vis[0..g_n_vis]) |kj| {
-                const kb = e.Box{ .x = g_vtracks[kj].cx, .y = g_vtracks[kj].cy, .h = g_vtracks[kj].h, .w = g_vtracks[kj].w, .score = 0 };
-                if (boxIou(bx, kb) > NMS_IOU) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup) continue;
-            g_vis[g_n_vis] = ci;
-            g_n_vis += 1;
-        }
-        for (g_vis[0..g_n_vis]) |ci| {
-            const t = g_vtracks[ci];
+        tracking.selectVisibleTracks(g_det_n);
+        for (tracking.g_vis[0..tracking.g_n_vis]) |ci| {
+            const t = tracking.g_vtracks[ci];
             const bx = e.Box{ .x = t.cx, .y = t.cy, .h = t.h, .w = t.w, .score = 0 };
             drawBoxCol(dst, stride, ww, wh, ox, oy, vw, vh, bx, 0, 255, 200, 0);
             var tagbuf: [96]u8 = undefined;
@@ -1188,402 +707,6 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
 }
 
 //MARK: - async detect worker + tracking boxes post detection
-fn clampUsize(v: isize, lo: usize, hi: usize) usize {
-    if (v < 0) return lo;
-    const u: usize = @intCast(v);
-    if (u > hi) return hi;
-    return u;
-}
-
-fn fillGray(gray: []u8, rgb: []const u8, w: usize, h: usize) void {
-    if (w == 0 or h == 0) return;
-    const s = if (g_trk_scale == 0) 1 else g_trk_scale;
-    const gw = w / s;
-    const gh = h / s;
-    var gy: usize = 0;
-    while (gy < gh) : (gy += 1) {
-        var gx: usize = 0;
-        while (gx < gw) : (gx += 1) {
-            var rs: u32 = 0;
-            var gs: u32 = 0;
-            var bs: u32 = 0;
-            var yy: usize = 0;
-            while (yy < s) : (yy += 1) {
-                const row = @min(gy * s + yy, h - 1) * w * 3;
-                var xx: usize = 0;
-                while (xx < s) : (xx += 1) {
-                    const o = row + @min(gx * s + xx, w - 1) * 3;
-                    rs += rgb[o];
-                    gs += rgb[o + 1];
-                    bs += rgb[o + 2];
-                }
-            }
-            const cnt: u32 = @intCast(s * s);
-            gray[gy * gw + gx] = @intCast((rs * 77 + gs * 150 + bs * 29) / (256 * cnt));
-        }
-    }
-}
-
-fn setTemplate(t: *Track, gray: []const u8, gw: usize, gh: usize, cx: isize, cy: isize, tw: usize, th: usize) void {
-    const ox = clampUsize(cx - @as(isize, @intCast(tw / 2)), 0, gw - tw);
-    const oy = clampUsize(cy - @as(isize, @intCast(th / 2)), 0, gh - th);
-    const base = t.slot * TRK_PATCH_MAX * TRK_PATCH_MAX;
-    var y: usize = 0;
-    while (y < th) : (y += 1) {
-        var x: usize = 0;
-        while (x < tw) : (x += 1) {
-            g_patch[base + y * TRK_PATCH_MAX + x] = gray[(oy + y) * gw + (ox + x)];
-        }
-    }
-    t.tpx = tw;
-    t.tpy = th;
-    t.x = (@as(f32, @floatFromInt(ox)) + @as(f32, @floatFromInt(tw)) / 2.0) / @as(f32, @floatFromInt(gw));
-    t.y = (@as(f32, @floatFromInt(oy)) + @as(f32, @floatFromInt(th)) / 2.0) / @as(f32, @floatFromInt(gh));
-    templateStats(t);
-}
-
-fn templateStats(t: *Track) void {
-    const base = t.slot * TRK_PATCH_MAX * TRK_PATCH_MAX;
-    var sum: u64 = 0;
-    var y: usize = 0;
-    while (y < t.tpy) : (y += 1) {
-        var x: usize = 0;
-        while (x < t.tpx) : (x += 1) sum += g_patch[base + y * TRK_PATCH_MAX + x];
-    }
-    const n: f32 = @floatFromInt(t.tpx * t.tpy);
-    const mean: f32 = @as(f32, @floatFromInt(sum)) / n;
-    var dev: f32 = 0;
-    y = 0;
-    while (y < t.tpy) : (y += 1) {
-        var x: usize = 0;
-        while (x < t.tpx) : (x += 1) {
-            const v: f32 = @floatFromInt(g_patch[base + y * TRK_PATCH_MAX + x]);
-            const d = v - mean;
-            dev += d * d;
-        }
-    }
-    t.tmean = mean;
-    t.tnorm = dev;
-}
-
-fn nccAt(gray: []const u8, gw: usize, gh: usize, t: *const Track, ox: isize, oy: isize) f32 {
-    if (ox < 0 or oy < 0) return -1;
-    const x0: usize = @intCast(ox);
-    const y0: usize = @intCast(oy);
-    if (x0 + t.tpx > gw or y0 + t.tpy > gh) return -1;
-    const base = t.slot * TRK_PATCH_MAX * TRK_PATCH_MAX;
-    var sum_i: u64 = 0;
-    var sum_ii: u64 = 0;
-    var cross: f32 = 0;
-    var y: usize = 0;
-    while (y < t.tpy) : (y += 1) {
-        var x: usize = 0;
-        while (x < t.tpx) : (x += 1) {
-            const iv: u32 = gray[(y0 + y) * gw + (x0 + x)];
-            sum_i += iv;
-            sum_ii += @as(u64, iv) * @as(u64, iv);
-            const tv: f32 = @floatFromInt(g_patch[base + y * TRK_PATCH_MAX + x]);
-            cross += (tv - t.tmean) * @as(f32, @floatFromInt(iv));
-        }
-    }
-    const n: f32 = @floatFromInt(t.tpx * t.tpy);
-    const mean_i: f32 = @as(f32, @floatFromInt(sum_i)) / n;
-    const var_i: f32 = @as(f32, @floatFromInt(sum_ii)) - n * mean_i * mean_i;
-    const den = @sqrt(t.tnorm * var_i);
-    if (den <= 1e-6) return 0;
-    // numerator = sum((T - mT)(I - mI)) = sum((T - mT) I) since sum(T - mT) = 0
-    return cross / den;
-}
-
-fn parabPeak(s0: f32, s1: f32, s2: f32) f32 {
-    const den = s0 - 2.0 * s1 + s2;
-    if (@abs(den) < 1e-6) return 0;
-    return std.math.clamp(0.5 * (s0 - s2) / den, -0.5, 0.5);
-}
-
-fn refreshTemplate(t: *Track, gray: []const u8, gw: usize, gh: usize) void {
-    const cx: isize = @intFromFloat(t.x * @as(f32, @floatFromInt(gw)));
-    const cy: isize = @intFromFloat(t.y * @as(f32, @floatFromInt(gh)));
-    const ox = clampUsize(cx - @as(isize, @intCast(t.tpx / 2)), 0, gw - t.tpx);
-    const oy = clampUsize(cy - @as(isize, @intCast(t.tpy / 2)), 0, gh - t.tpy);
-    const base = t.slot * TRK_PATCH_MAX * TRK_PATCH_MAX;
-    var y: usize = 0;
-    while (y < t.tpy) : (y += 1) {
-        var x: usize = 0;
-        while (x < t.tpx) : (x += 1) {
-            const nv: f32 = @floatFromInt(gray[(oy + y) * gw + (ox + x)]);
-            const ov: f32 = @floatFromInt(g_patch[base + y * TRK_PATCH_MAX + x]);
-            const bv = ov * (1.0 - TMPL_EMA) + nv * TMPL_EMA;
-            g_patch[base + y * TRK_PATCH_MAX + x] = @intFromFloat(std.math.clamp(bv, 0, 255) + 0.5);
-        }
-    }
-    templateStats(t);
-}
-
-fn anchorTrack(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, lat: f32, pvx: f32, pvy: f32, serial: u32) void {
-    const s = if (g_trk_scale == 0) 1 else g_trk_scale;
-    const min_trk: usize = @max(TRK_MIN_SRC / s, 3);
-    var tw: usize = @intFromFloat(b.w * @as(f32, @floatFromInt(gw)) + 0.5);
-    var th: usize = @intFromFloat(b.h * @as(f32, @floatFromInt(gh)) + 0.5);
-    tw = std.math.clamp(tw, min_trk, TRK_PATCH_MAX);
-    th = std.math.clamp(th, min_trk, TRK_PATCH_MAX);
-    const cx: isize = @intFromFloat(b.x * @as(f32, @floatFromInt(gw)));
-    const cy: isize = @intFromFloat(b.y * @as(f32, @floatFromInt(gh)));
-    setTemplate(t, anchor_gray, gw, gh, cx, cy, tw, th);
-
-    t.ax = t.x; // anchor-time centre (setTemplate put us there)
-    t.ay = t.y;
-    t.lat = lat;
-    t.w = b.w;
-    t.h = b.h;
-    t.det_serial = serial;
-    t.miss = 0;
-    t.conf = 0;
-
-    const vx0 = if (t.age > 0 and (t.vx != 0 or t.vy != 0)) t.vx else pvx;
-    const vy0 = if (t.age > 0 and (t.vx != 0 or t.vy != 0)) t.vy else pvy;
-    t.vx = vx0;
-    t.vy = vy0;
-    t.age = 0;
-    if (lat > 0 and (vx0 != 0 or vy0 != 0)) {
-        const gwf: f32 = @floatFromInt(gw);
-        const ghf: f32 = @floatFromInt(gh);
-        const halfw: f32 = @as(f32, @floatFromInt(t.tpx)) / 2.0;
-        const halfh: f32 = @as(f32, @floatFromInt(t.tpy)) / 2.0;
-        t.x = std.math.clamp(t.x + lat * vx0, halfw / gwf, 1.0 - halfw / gwf);
-        t.y = std.math.clamp(t.y + lat * vy0, halfh / ghf, 1.0 - halfh / ghf);
-    }
-}
-
-//TODO Create a new track for a detector box (see anchorTrack).
-fn seedTrack(anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, lat: f32, pvx: f32, pvy: f32, serial: u32) bool {
-    if (g_n_tracks >= TRK_MAX) return false;
-    const slot = g_n_tracks;
-    g_tracks[slot] = Track{ .slot = slot };
-    anchorTrack(&g_tracks[slot], anchor_gray, gw, gh, b, lat, pvx, pvy, serial);
-    g_n_tracks += 1;
-    return true;
-}
-
-fn refreshFromAnchor(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, serial: u32) void {
-    const s = if (g_trk_scale == 0) 1 else g_trk_scale;
-    const min_trk: usize = @max(TRK_MIN_SRC / s, 3);
-    var tw: usize = @intFromFloat(b.w * @as(f32, @floatFromInt(gw)) + 0.5);
-    var th: usize = @intFromFloat(b.h * @as(f32, @floatFromInt(gh)) + 0.5);
-    tw = std.math.clamp(tw, min_trk, TRK_PATCH_MAX);
-    th = std.math.clamp(th, min_trk, TRK_PATCH_MAX);
-    const cx: isize = @intFromFloat(b.x * @as(f32, @floatFromInt(gw)));
-    const cy: isize = @intFromFloat(b.y * @as(f32, @floatFromInt(gh)));
-    const px = t.x;
-    const py = t.y;
-    setTemplate(t, anchor_gray, gw, gh, cx, cy, tw, th);
-    t.x = px;
-    t.y = py;
-    t.w = b.w;
-    t.h = b.h;
-    t.det_serial = serial;
-    t.miss = 0;
-}
-
-fn trackAssociate(anchor_rgb: []const u8, aw: usize, ah: usize, boxes: []const e.Box, n: usize, latency: u32, serial: u32) void {
-    const s = if (g_trk_scale == 0) 1 else g_trk_scale;
-    const gw = aw / s;
-    const gh = ah / s;
-    if (gw == 0 or gh == 0 or n == 0) return;
-
-    fillGray(g_gray[0 .. gw * gh], anchor_rgb, aw, ah);
-    const gray = g_gray[0 .. gw * gh];
-    var used: [TRK_MAX]bool = @splat(false);
-    const gate: f32 = 0.20; // normalized centre distance, at the anchor time
-    const seed_gate: f32 = 0.10; // don't spawn a new track inside this of any track
-    const lat: f32 = @floatFromInt(@min(latency, 240));
-
-    var pvx: f32 = 0;
-    var pvy: f32 = 0;
-    var np: f32 = 0;
-    var k: usize = 0;
-    while (k < g_n_tracks) : (k += 1) {
-        if (g_tracks[k].age == 0 or g_tracks[k].miss > 0) continue;
-        pvx += g_tracks[k].vx;
-        pvy += g_tracks[k].vy;
-        np += 1;
-    }
-    if (np > 0) {
-        pvx /= np;
-        pvy /= np;
-    }
-    var d: usize = 0;
-    while (d < n) : (d += 1) {
-        const b = boxes[d];
-        var bi: isize = -1;
-        var bd: f32 = gate;
-        var i: usize = 0;
-        while (i < g_n_tracks) : (i += 1) {
-            if (used[i]) continue;
-            const t = g_tracks[i];
-            // Predicted track centre back at the anchor time (t - latency*vel).
-            const dx = (t.x - lat * t.vx) - b.x;
-            const dy = (t.y - lat * t.vy) - b.y;
-            const dist = @sqrt(dx * dx + dy * dy);
-            if (dist < bd) {
-                bd = dist;
-                bi = @intCast(i);
-            }
-        }
-        if (bi >= 0) {
-            const idx: usize = @intCast(bi);
-            used[idx] = true;
-            // Refresh the template from the detection but keep the track's position
-            // (see refreshFromAnchor) — no wide re-acquire.
-            refreshFromAnchor(&g_tracks[idx], gray, gw, gh, b, serial);
-        } else {
-            // Only seed if no existing track (matched or not) already covers this
-            // detection, else multiple/overlapping detections for one object would
-            // each spawn a duplicate box.
-            var near = false;
-            var ci: usize = 0;
-            while (ci < g_n_tracks) : (ci += 1) {
-                const t2 = g_tracks[ci];
-                const ex = (t2.x - lat * t2.vx) - b.x;
-                const ey = (t2.y - lat * t2.vy) - b.y;
-                if (@sqrt(ex * ex + ey * ey) < seed_gate) {
-                    near = true;
-                    break;
-                }
-            }
-            if (!near) {
-                if (seedTrack(gray, gw, gh, b, lat, pvx, pvy, serial)) used[g_n_tracks - 1] = true;
-            }
-        }
-    }
-}
-
-fn removeTrack(i: usize) void {
-    const last = g_n_tracks - 1;
-    if (i != last) {
-        g_tracks[i] = g_tracks[last];
-        const np = TRK_PATCH_MAX * TRK_PATCH_MAX;
-        const di = i * np;
-        const si = last * np;
-        @memcpy(g_patch[di .. di + np], g_patch[si .. si + np]);
-        g_tracks[i].slot = i;
-    }
-    g_n_tracks -= 1;
-}
-
-const Match = struct { best: f32, bx: isize, by: isize };
-
-fn searchBest(gray: []const u8, gw: usize, gh: usize, t: *const Track, ccx: isize, ccy: isize, R: isize, step: isize) Match {
-    const st: isize = if (step < 1) 1 else step;
-    const half_x = @as(isize, @intCast(t.tpx / 2));
-    const half_y = @as(isize, @intCast(t.tpy / 2));
-    var best: f32 = -2;
-    var bx: isize = ccx;
-    var by: isize = ccy;
-    var dy: isize = -R;
-    while (dy <= R) : (dy += st) {
-        var dx: isize = -R;
-        while (dx <= R) : (dx += st) {
-            const sc = nccAt(gray, gw, gh, t, ccx + dx - half_x, ccy + dy - half_y);
-            if (sc > best) {
-                best = sc;
-                bx = ccx + dx;
-                by = ccy + dy;
-            }
-        }
-    }
-    return .{ .best = best, .bx = bx, .by = by };
-}
-
-//TODO predict with velocity, NCC-match a small window, sub-pixel refine, EMA-smooth, refresh/coast, then drop tracks that have failed to lock for MISS_MAX frames.
-fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
-    const s = if (g_trk_scale == 0) 1 else g_trk_scale;
-    const gw = w / s;
-    const gh = h / s;
-    if (gw == 0 or gh == 0) return;
-    fillGray(g_gray[0 .. gw * gh], rgb, w, h);
-    const gray = g_gray[0 .. gw * gh];
-    const gwf: f32 = @floatFromInt(gw);
-    const ghf: f32 = @floatFromInt(gh);
-    const r_norm: isize = @max(@as(isize, @intCast(TRK_R_SRC / s)), 2);
-    const r_acq: isize = @max(@as(isize, @intCast(TRK_R_ACQ_SRC / s)), r_norm);
-    var i: usize = 0;
-    while (i < g_n_tracks) : (i += 1) {
-        const t = &g_tracks[i];
-        if (t.tpx == 0 or t.tpy == 0) {
-            t.miss = MISS_MAX + 1;
-            continue;
-        }
-        const halfw: f32 = @as(f32, @floatFromInt(t.tpx)) / 2.0;
-        const halfh: f32 = @as(f32, @floatFromInt(t.tpy)) / 2.0;
-        const pcx: f32 = std.math.clamp((t.x + t.vx) * gwf, halfw, gwf - halfw);
-        const pcy: f32 = std.math.clamp((t.y + t.vy) * ghf, halfh, ghf - halfh);
-        const ccx: isize = @intFromFloat(pcx);
-        const ccy: isize = @intFromFloat(pcy);
-        const acquiring = (t.age == 0 and t.miss == 0);
-        var best: f32 = -2;
-        var bx: isize = ccx;
-        var by: isize = ccy;
-        if (acquiring) {
-            //TODO First frame after a (re)anchor and coarse-to-fine wide acquire so detection found without an O(r^2) full-res sweep.
-            const coarse = searchBest(gray, gw, gh, t, ccx, ccy, r_acq, TRK_ACQ_STEP);
-            const fine = searchBest(gray, gw, gh, t, coarse.bx, coarse.by, TRK_ACQ_STEP + 1, 1);
-            best = fine.best;
-            bx = fine.bx;
-            by = fine.by;
-        } else {
-            const R: isize = if (t.miss > 0) r_norm * 2 else r_norm;
-            const m = searchBest(gray, gw, gh, t, ccx, ccy, R, 1);
-            best = m.best;
-            bx = m.bx;
-            by = m.by;
-        }
-        if (best < TRACK_CONF_MIN) {
-            t.x = std.math.clamp(t.x + t.vx, halfw / gwf, 1.0 - halfw / gwf);
-            t.y = std.math.clamp(t.y + t.vy, halfh / ghf, 1.0 - halfh / ghf);
-            t.conf = if (best > 0) best else 0;
-            t.miss += 1;
-            t.vx *= 0.85;
-            t.vy *= 0.85;
-            continue;
-        }
-        //TODO Sub-pixel refinement from the NCC peak and its 4 neighbours.
-        const ptx = -@as(isize, @intCast(t.tpx / 2));
-        const pty = -@as(isize, @intCast(t.tpy / 2));
-        const sx0 = nccAt(gray, gw, gh, t, bx - 1 + ptx, by + pty);
-        const sx2 = nccAt(gray, gw, gh, t, bx + 1 + ptx, by + pty);
-        const sy0 = nccAt(gray, gw, gh, t, bx + ptx, by - 1 + pty);
-        const sy2 = nccAt(gray, gw, gh, t, bx + ptx, by + 1 + pty);
-        const dxs = parabPeak(sx0, best, sx2);
-        const dys = parabPeak(sy0, best, sy2);
-        const ncx = (@as(f32, @floatFromInt(bx)) + dxs) / gwf;
-        const ncy = (@as(f32, @floatFromInt(by)) + dys) / ghf;
-
-        if (acquiring) {
-            if (t.lat > 0.5) {
-                t.vx = (ncx - t.ax) / t.lat;
-                t.vy = (ncy - t.ay) / t.lat;
-            }
-        } else {
-            t.vx = VEL_EMA * t.vx + (1.0 - VEL_EMA) * (ncx - t.x);
-            t.vy = VEL_EMA * t.vy + (1.0 - VEL_EMA) * (ncy - t.y);
-        }
-        t.x = ncx;
-        t.y = ncy;
-        t.conf = best;
-        t.miss = 0;
-        t.age +%= 1;
-        if (g_tmpl_refresh and best > 0.85) refreshTemplate(t, gray, gw, gh);
-    }
-    //TODO Drop tracks that never re-locked or that the detector has not re-confirmed
-    var j: usize = 0;
-    while (j < g_n_tracks) {
-        const t = g_tracks[j];
-        const stale = (g_det_serial -% t.det_serial) >= 2;
-        if (t.miss > MISS_MAX or stale) removeTrack(j) else j += 1;
-    }
-}
-
 fn sleepMs(ms: u64) void {
     var ts = std.c.timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
     _ = std.c.nanosleep(&ts, null);
@@ -1595,39 +718,10 @@ fn nowNs() u64 {
     return @as(u64, @intCast(tv.sec)) * std.time.ns_per_s + @as(u64, @intCast(tv.usec)) * std.time.ns_per_us;
 }
 
-fn detectionAgeSeconds() f32 {
-    const done = g_det_done_ns.load(.acquire);
-    if (done == 0) return 0;
-    const now = nowNs();
-    return if (now > done) @as(f32, @floatFromInt(now - done)) / 1e9 else 0;
-}
-
-//TODO just a profiler to accumulate tracker cost/confidence once per ~2s log FPS + tracker ms to resolve patch size/detection tradeoff
-fn profileTick(track_ns: u64, n_tracks: usize, conf_sum: f64) void {
-    g_prof_frames += 1;
-    g_prof_track_ns += track_ns;
-    g_prof_conf_sum += conf_sum;
-    g_prof_tracks += n_tracks;
-    const now = nowNs();
-    if (g_prof_last_ns == 0) {
-        g_prof_last_ns = now;
-        return;
-    }
-    if (now - g_prof_last_ns < 2 * std.time.ns_per_s) return;
-    const dt: f64 = @floatFromInt(now - g_prof_last_ns);
-    const frames: f64 = @floatFromInt(g_prof_frames);
-    const fps = frames * 1e9 / dt;
-    const trk_ms = @as(f64, @floatFromInt(g_prof_track_ns)) / 1e6 / frames;
-    const avg_conf = if (g_prof_tracks == 0) 0 else g_prof_conf_sum / @as(f64, @floatFromInt(g_prof_tracks));
-    const avg_tracks = @divTrunc(g_prof_tracks, g_prof_frames);
-    g_app.log.log(slog.Severity.info, "cyclops: fps={d:.1} trk={d:.2}ms tracks={d} conf={d:.2} scale={d}", .{
-        fps, trk_ms, avg_tracks, avg_conf, g_trk_scale,
-    });
-    g_prof_frames = 0;
-    g_prof_track_ns = 0;
-    g_prof_conf_sum = 0;
-    g_prof_tracks = 0;
-    g_prof_last_ns = now;
+fn monotonicNowNs() u64 {
+    var ts: std.c.timespec = undefined;
+    if (std.c.clock_gettime(.MONOTONIC, &ts) != 0) return 0;
+    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
 fn detectWorker() void {
@@ -1658,13 +752,13 @@ fn detectWorker() void {
         }
 
         var boxes: [64]e.Box = undefined;
-        const detect_started_ns = nowNs();
+        const detect_started_ns = monotonicNowNs();
 
         lockEngine();
 
         const nd = e.cyclops_detect(g_app.falcon, &g_det_frame, w, h, @ptrCast(&qz), &boxes, boxes.len, 96);
         g_engine_lock.unlock();
-        const detect_ended_ns = nowNs();
+        const detect_ended_ns = monotonicNowNs();
         const detect_elapsed_ns = if (detect_ended_ns > detect_started_ns) detect_ended_ns - detect_started_ns else 1_000_000;
         const detect_seconds: f32 = @as(f32, @floatFromInt(detect_elapsed_ns)) / 1e9;
         g_app.log.log(slog.Severity.info, "cyclops: detect query=\"{s}\" boxes={d} latency={d:.2}s rate={d:.2} fps", .{
@@ -1696,15 +790,16 @@ fn detectWorker() void {
         }
         g_dump_src_seq += 1;
         lockMutex(&g_det_mutex);
-        g_det_out = boxes;
-        g_det_n = nd;
+        g_det_result_out = boxes;
+        g_det_result_n = nd;
         g_det_frame_idx = frame_gen;
         g_det_qz_done = qz;
         g_det_done_query_gen = query_gen;
         g_det_time_s = if (frame_time_ns > g_t0_ns) @as(f32, @floatFromInt(frame_time_ns - g_t0_ns)) / 1e9 else 0;
-        g_det_done_ns.store(detect_ended_ns, .release);
+        g_det_done_complete_ns = detect_ended_ns;
         g_det_result +%= 1;
-        g_det_busy = false;
+        // Keep the submitted frame/result storage stable until the UI consumes
+        // and acknowledges this result. The main thread clears g_det_busy.
         g_det_mutex.unlock();
     }
 }
@@ -1828,10 +923,12 @@ fn applyInstruction(parsed: InstructionResult) void {
 
     g_refresh_spin = 0;
     g_alert_armed = true;
+    tracking.cancelTrackerCatchup();
+    g_det_ui_accept_ns.store(0, .release);
 
     if (parsed.action == .clear or parsed.query_len == 0) {
-        g_n_tracks = 0;
-        clearTrackers(); //FIXME clear tracking onlty on clear or on blank query keep all trackers otherwise
+        tracking.clearTemplateTrackers();
+        tracking.clearNanoTrackers(); //FIXME clear tracking onlty on clear or on blank query keep all trackers otherwise
     }
     lockMutex(&g_det_mutex);
     g_det_n = 0;
@@ -2117,6 +1214,342 @@ fn drawBraille(buf: [*]u8, stride: usize, w: usize, h: usize, x0: usize, y0: usi
     }
 }
 
+const LOADER_BACKGROUND: u32 = 0x121218;
+const LOADER_FOREGROUND: u32 = 0xc8c8d0;
+const LOADER_CELL_PIXELS: usize = 8;
+
+const LoaderCell = struct {
+    codepoint: u21 = ' ',
+    foreground: u32 = LOADER_FOREGROUND,
+    background: u32 = LOADER_BACKGROUND,
+    bold: bool = false,
+};
+
+const AnsiParams = struct {
+    values: [16]usize = @splat(0),
+    len: usize = 0,
+};
+
+fn packRgb(r: usize, g: usize, b: usize) u32 {
+    return (@as(u32, @intCast(@min(r, 255))) << 16) |
+        (@as(u32, @intCast(@min(g, 255))) << 8) |
+        @as(u32, @intCast(@min(b, 255)));
+}
+
+fn ansiColor(index: usize) u32 {
+    const basic = [_]u32{
+        0x000000, 0xaa0000, 0x00aa00, 0xaa5500, 0x0000aa, 0xaa00aa, 0x00aaaa, 0xaaaaaa,
+        0x555555, 0xff5555, 0x55ff55, 0xffff55, 0x5555ff, 0xff55ff, 0x55ffff, 0xffffff,
+    };
+    if (index < basic.len) return basic[index];
+    if (index < 232) {
+        const cube = index - 16;
+        const levels = [_]usize{ 0, 95, 135, 175, 215, 255 };
+        return packRgb(levels[cube / 36], levels[(cube / 6) % 6], levels[cube % 6]);
+    }
+    const grey: usize = 8 + (index - 232) * 10;
+    return packRgb(grey, grey, grey);
+}
+
+fn ansiParams(bytes: []const u8) AnsiParams {
+    var params = AnsiParams{};
+    var value: usize = 0;
+    var have_digit = false;
+    for (bytes) |ch| {
+        if (std.ascii.isDigit(ch)) {
+            value = @min(value * 10 + (ch - '0'), 1_000_000);
+            have_digit = true;
+        } else if (ch == ';' or ch == ':') {
+            if (params.len < params.values.len) {
+                params.values[params.len] = if (have_digit) value else 0;
+                params.len += 1;
+            }
+            value = 0;
+            have_digit = false;
+        }
+    }
+    if (have_digit or params.len != 0) {
+        if (params.len < params.values.len) {
+            params.values[params.len] = if (have_digit) value else 0;
+            params.len += 1;
+        }
+    }
+    return params;
+}
+
+const LoadingUi = struct {
+    gpa: std.mem.Allocator,
+    canvas: scene_mod.Scene,
+    root: dsl.Node,
+    center: dsl.Node,
+    progress_root: ?dsl.Node = null,
+    cells: []LoaderCell,
+    cols: usize,
+    rows: usize,
+    cursor_x: usize = 0,
+    cursor_y: usize = 0,
+    foreground: u32 = LOADER_FOREGROUND,
+    background: u32 = LOADER_BACKGROUND,
+    bold: bool = false,
+
+    pub fn init(gpa: std.mem.Allocator, pixel_w: usize, pixel_h: usize) !LoadingUi {
+        const cols = @max(1, pixel_w / LOADER_CELL_PIXELS);
+        const rows = @max(1, pixel_h / LOADER_CELL_PIXELS);
+        var canvas = try scene_mod.open(gpa, io, .{ .w = @intCast(cols), .h = @intCast(rows) });
+        errdefer canvas.deinit();
+        const root = try scene_mod.root(&canvas.g);
+        try canvas.g.setFlexDirection(root, .column);
+        try canvas.g.fill(root, dsl.rgb(0x12, 0x12, 0x18, 0xff));
+        const center = try components.center.build(&canvas.g, root, 0, .{
+            .horizontal = true,
+            .vertical = true,
+            .grow = true,
+        });
+        try canvas.g.setGap(center, .all, 2);
+
+        var logo_views = views.logo.Views{};
+        _ = try views.logo.build(&canvas.g, center, 0, gpa, .{}, &logo_views);
+        var title_views = views.title.Views{};
+        _ = try views.title.build(&canvas.g, center, 1, gpa, .{}, &title_views);
+
+        const cells = try gpa.alloc(LoaderCell, cols * rows);
+        @memset(cells, .{});
+        return .{
+            .gpa = gpa,
+            .canvas = canvas,
+            .root = root,
+            .center = center,
+            .cells = cells,
+            .cols = cols,
+            .rows = rows,
+        };
+    }
+
+    pub fn deinit(self: *LoadingUi) void {
+        self.canvas.deinit();
+        self.gpa.free(self.cells);
+    }
+
+    pub fn render(self: *LoadingUi, frame: usize) !void {
+        if (self.progress_root) |old| {
+            self.canvas.owner.destroy(old) catch {};
+            self.progress_root = null;
+        }
+        var frame_arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer frame_arena_state.deinit();
+        const frame_arena = frame_arena_state.allocator();
+        const frame_text = try std.fmt.allocPrint(frame_arena, "{d}", .{frame});
+        var progress_views = views.progress.Views{};
+        self.progress_root = try views.progress.build(&self.canvas.g, self.center, 2, frame_arena, .{ .frame = frame_text }, &progress_views);
+
+        var sink = dsl.MemorySink.init(frame_arena);
+        defer sink.deinit();
+        _ = try self.canvas.g.render(dsl.rgb(0x12, 0x12, 0x18, 0xff), &sink);
+        self.applyAnsi(sink.slice());
+    }
+
+    fn clearAll(self: *LoadingUi) void {
+        @memset(self.cells, .{});
+    }
+
+    fn writeCodepoint(self: *LoadingUi, cp: u21) void {
+        if (self.cursor_y < self.rows and self.cursor_x < self.cols) {
+            self.cells[self.cursor_y * self.cols + self.cursor_x] = .{
+                .codepoint = cp,
+                .foreground = self.foreground,
+                .background = self.background,
+                .bold = self.bold,
+            };
+        }
+        const cell_width: usize = width.codepointWidth(cp);
+        if (cell_width > 0) self.cursor_x = @min(self.cols, self.cursor_x + cell_width);
+    }
+
+    fn clearLine(self: *LoadingUi, from: usize, to: usize) void {
+        if (self.cursor_y >= self.rows) return;
+        const end = @min(to, self.cols);
+        var col = @min(from, end);
+        while (col < end) : (col += 1) {
+            self.cells[self.cursor_y * self.cols + col] = .{
+                .foreground = self.foreground,
+                .background = self.background,
+            };
+        }
+    }
+
+    fn applySgr(self: *LoadingUi, params: AnsiParams) void {
+        var i: usize = 0;
+        while (i < params.len) : (i += 1) {
+            const p = params.values[i];
+            switch (p) {
+                0 => {
+                    self.foreground = LOADER_FOREGROUND;
+                    self.background = LOADER_BACKGROUND;
+                    self.bold = false;
+                },
+                1 => self.bold = true,
+                22 => self.bold = false,
+                30...37 => self.foreground = ansiColor(p - 30),
+                39 => self.foreground = LOADER_FOREGROUND,
+                40...47 => self.background = ansiColor(p - 40),
+                49 => self.background = LOADER_BACKGROUND,
+                90...97 => self.foreground = ansiColor(p - 90 + 8),
+                100...107 => self.background = ansiColor(p - 100 + 8),
+                38, 48 => {
+                    if (i + 2 < params.len and params.values[i + 1] == 5) {
+                        const color = ansiColor(params.values[i + 2]);
+                        if (p == 38) self.foreground = color else self.background = color;
+                        i += 2;
+                    } else if (i + 4 < params.len and params.values[i + 1] == 2) {
+                        const color = packRgb(params.values[i + 2], params.values[i + 3], params.values[i + 4]);
+                        if (p == 38) self.foreground = color else self.background = color;
+                        i += 4;
+                    }
+                },
+                else => {},
+            }
+        }
+    }
+
+    fn applyCsi(self: *LoadingUi, raw: []const u8, final: u8) void {
+        const params = ansiParams(raw);
+        const first = if (params.len == 0 or params.values[0] == 0) 1 else params.values[0];
+        switch (final) {
+            'H', 'f' => {
+                const row = if (params.len > 0 and params.values[0] > 0) params.values[0] - 1 else 0;
+                const col = if (params.len > 1 and params.values[1] > 0) params.values[1] - 1 else 0;
+                self.cursor_y = @min(row, self.rows);
+                self.cursor_x = @min(col, self.cols);
+            },
+            'A' => self.cursor_y -|= first,
+            'B' => self.cursor_y = @min(self.rows, self.cursor_y + first),
+            'C' => self.cursor_x = @min(self.cols, self.cursor_x + first),
+            'D' => self.cursor_x -|= first,
+            'J' => if (params.len != 0 and params.values[0] == 2) {
+                self.clearAll();
+            } else if (params.len == 0 or params.values[0] == 0) {
+                self.clearLine(self.cursor_x, self.cols);
+                var row = self.cursor_y + 1;
+                while (row < self.rows) : (row += 1) {
+                    const old_y = self.cursor_y;
+                    self.cursor_y = row;
+                    self.clearLine(0, self.cols);
+                    self.cursor_y = old_y;
+                }
+            },
+            'K' => {
+                const mode = if (params.len == 0) 0 else params.values[0];
+                if (mode == 1) self.clearLine(0, self.cursor_x + 1) else if (mode == 2)
+                    self.clearLine(0, self.cols)
+                else
+                    self.clearLine(self.cursor_x, self.cols);
+            },
+            'm' => self.applySgr(params),
+            else => {},
+        }
+    }
+
+    fn applyAnsi(self: *LoadingUi, bytes: []const u8) void {
+        var i: usize = 0;
+        while (i < bytes.len) {
+            const ch = bytes[i];
+            if (ch == 0x1b) {
+                if (i + 1 >= bytes.len) break;
+                if (bytes[i + 1] == '[') {
+                    var end = i + 2;
+                    while (end < bytes.len and !(bytes[end] >= 0x40 and bytes[end] <= 0x7e)) : (end += 1) {}
+                    if (end >= bytes.len) break;
+                    self.applyCsi(bytes[i + 2 .. end], bytes[end]);
+                    i = end + 1;
+                    continue;
+                }
+                if (bytes[i + 1] == ']') {
+                    i += 2;
+                    while (i < bytes.len and bytes[i] != 0x07) {
+                        if (bytes[i] == 0x1b and i + 1 < bytes.len and bytes[i + 1] == '\\') {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if (i < bytes.len and bytes[i] == 0x07) i += 1;
+                    continue;
+                }
+                i += 2;
+                continue;
+            }
+            switch (ch) {
+                '\r' => self.cursor_x = 0,
+                '\n' => self.cursor_y = @min(self.rows, self.cursor_y + 1),
+                '\t' => self.cursor_x = @min(self.cols, (self.cursor_x + 8) & ~@as(usize, 7)),
+                else => {
+                    const seq_len = std.unicode.utf8ByteSequenceLength(ch) catch 1;
+                    const end = @min(bytes.len, i + seq_len);
+                    const cp: u21 = @intCast(std.unicode.utf8Decode(bytes[i..end]) catch 0xfffd);
+                    self.writeCodepoint(cp);
+                    i = end;
+                    continue;
+                },
+            }
+            i += 1;
+        }
+    }
+
+    fn paint(self: *const LoadingUi, dst: [*]u8, stride: usize, pixel_w: usize, pixel_h: usize) void {
+        const canvas_w = self.cols * LOADER_CELL_PIXELS;
+        const canvas_h = self.rows * LOADER_CELL_PIXELS;
+        const ox = if (pixel_w > canvas_w) (pixel_w - canvas_w) / 2 else 0;
+        const oy = if (pixel_h > canvas_h) (pixel_h - canvas_h) / 2 else 0;
+        for (self.cells, 0..) |cell, index| {
+            const cell_x = ox + (index % self.cols) * LOADER_CELL_PIXELS;
+            const cell_y = oy + (index / self.cols) * LOADER_CELL_PIXELS;
+            const br: u8 = @truncate(cell.background >> 16);
+            const bg: u8 = @truncate(cell.background >> 8);
+            const bb: u8 = @truncate(cell.background);
+            fillRect(dst, stride, pixel_w, pixel_h, cell_x, cell_y, cell_x + 8, cell_y + 8, br, bg, bb);
+            const fr: u8 = @truncate(cell.foreground >> 16);
+            const fg: u8 = @truncate(cell.foreground >> 8);
+            const fb: u8 = @truncate(cell.foreground);
+            switch (cell.codepoint) {
+                0...31, 127 => {},
+                32...126 => {
+                    const glyph = FONT8X8[@intCast(cell.codepoint)];
+                    for (0..8) |gy| for (0..8) |gx| {
+                        if (((glyph[gy] >> @intCast(gx)) & 1) != 0) {
+                            putPixel(dst, stride, pixel_w, pixel_h, cell_x + gx, cell_y + gy, fr, fg, fb);
+                            if (cell.bold and gx + 1 < 8) putPixel(dst, stride, pixel_w, pixel_h, cell_x + gx + 1, cell_y + gy, fr, fg, fb);
+                        }
+                    };
+                },
+                0x2588 => fillRect(dst, stride, pixel_w, pixel_h, cell_x, cell_y, cell_x + 8, cell_y + 8, fr, fg, fb),
+                0x2591 => {
+                    for (0..8) |gy| for (0..8) |gx| {
+                        if ((gx + gy) % 2 == 0) putPixel(dst, stride, pixel_w, pixel_h, cell_x + gx, cell_y + gy, fr, fg, fb);
+                    };
+                },
+                0x2800...0x28ff => {
+                    const bits: u8 = @intCast(cell.codepoint - 0x2800);
+                    const left = [4]u3{ 0, 1, 2, 6 };
+                    const right = [4]u3{ 3, 4, 5, 7 };
+                    for (0..4) |row| {
+                        if ((bits & (@as(u8, 1) << left[row])) != 0)
+                            fillRect(dst, stride, pixel_w, pixel_h, cell_x + 1, cell_y + row * 2, cell_x + 3, cell_y + row * 2 + 2, fr, fg, fb);
+                        if ((bits & (@as(u8, 1) << right[row])) != 0)
+                            fillRect(dst, stride, pixel_w, pixel_h, cell_x + 5, cell_y + row * 2, cell_x + 7, cell_y + row * 2 + 2, fr, fg, fb);
+                    }
+                },
+                else => {
+                    const glyph = FONT8X8['?'];
+                    for (0..8) |gy| for (0..8) |gx| {
+                        if (((glyph[gy] >> @intCast(gx)) & 1) != 0)
+                            putPixel(dst, stride, pixel_w, pixel_h, cell_x + gx, cell_y + gy, fr, fg, fb);
+                    };
+                },
+            }
+        }
+    }
+};
+
 //NOTE: Worker thread models: Falcon Perception DETECT + NanoTrackv3 TRACK + LFM3 1.7B ALERT
 fn loadModels(ok: *std.atomic.Value(bool), loaded: *std.atomic.Value(bool)) void {
     const falcon = e.model_create_ex_named("falcon", "", 32, 0.0, 0.9, 40) orelse {
@@ -2128,24 +1561,18 @@ fn loadModels(ok: *std.atomic.Value(bool), loaded: *std.atomic.Value(bool)) void
 
     var nlen: usize = 0;
     const nblob: ?[*]const u8 = e.model_blob("nanotrack", &nlen);
-    if (nblob) |ptr| {
-        for (0..VT_POOL) |pi| {
-            g_vt_pool[pi] = e.vis.init(std.heap.c_allocator, ptr[0..nlen]) catch null;
-            if (g_vt_pool[pi] == null) break;
-        }
-    }
-    g_vt = g_vt_pool[0];
-    if (g_vt == null) {
+    const tracker_count = if (nblob) |ptr| tracking.initNanoTrackers(ptr[0..nlen]) else 0;
+    if (tracker_count == 0) {
         g_app.log.log(slog.Severity.err, "cyclops: nanotrack v3 model load FAILED", .{});
         loaded.store(true, .release);
         return; // ok stays false -> the app exits
     }
-    g_app.log.log(slog.Severity.info, "cyclops: nanotrack v3 tracker loaded ({d} bytes, {d} instances)", .{ nlen, VT_POOL });
+    g_app.log.log(slog.Severity.info, "cyclops: nanotrack v3 tracker loaded ({d} bytes, {d} instances)", .{ nlen, tracker_count });
     if (std.c.getenv("CYCLOPS_INT8")) |s| {
         e.vis.setInt8(!std.mem.eql(u8, std.mem.span(s), "0"));
     }
     if (std.c.getenv("CYCLOPS_BATCH")) |s| {
-        g_batch_on = !std.mem.eql(u8, std.mem.span(s), "0");
+        tracking.g_batch_on = !std.mem.eql(u8, std.mem.span(s), "0");
     }
     g_app.lfm = e.model_create_ex_named("lfm", LFM_SYSTEM, 96, 0.0, 0.9, 40);
     if (g_app.lfm == null) g_app.log.log(slog.Severity.warning, "cyclops: lfm model load failed (UI parse disabled)", .{});
@@ -2153,7 +1580,8 @@ fn loadModels(ok: *std.atomic.Value(bool), loaded: *std.atomic.Value(bool)) void
     loaded.store(true, .release);
 }
 
-fn renderLoader(step: usize) void {
+fn renderLoader(step: usize, loader: ?*LoadingUi) void {
+    if (loader) |view| view.render(step) catch {};
     const win = g_app.win orelse return;
     var arr: ?*anyopaque = null;
     _ = screen_get_window_property_pv(win, SCREEN_PROPERTY_RENDER_BUFFERS, @ptrCast(&arr));
@@ -2171,37 +1599,24 @@ fn renderLoader(step: usize) void {
     const h = dims.h;
 
     fillRect(dst, stride, w, h, 0, 0, w, h, 0x12, 0x12, 0x18);
-
-    const ts: usize = 5;
-    const title = "CYCLOPS";
-    const tw = title.len * 8 * ts;
-    const tx = if (w > tw) (w - tw) / 2 else 0;
-    const ty = if (h > 220) h / 2 - 90 else 40;
-    drawText(dst, stride, w, h, tx, ty, title, ts, 0x7a, 0xd0, 0xff);
-
-    //TODO Braille spinner + label centred under the title to stop you guys panicking
-    const cell = 2 * (2 * 5 + 5);
-    const label = "loading models";
-    const lw = label.len * 8 * 2;
-    const row_w = cell + 8 + lw;
-    const rx = if (w > row_w) (w - row_w) / 2 else 0;
-    const ry = ty + 8 * ts + 28;
-    const cp = BRAILLE[step % BRAILLE.len];
-    drawBraille(dst, stride, w, h, rx, ry, cp, 5, 0xfa, 0xb2, 0x83);
-    drawText(dst, stride, w, h, rx + cell + 8, ry, label, 2, 0xc8, 0xc8, 0xd0);
-
-    // TODO Indeterminate bar that we can probably replace with a determinate for model load callbacks
-    const bx0: usize = if (w > 200) w / 10 else 20;
-    const bw: usize = if (w > 2 * bx0) w - 2 * bx0 else 40;
-    const by = ry + 60;
-    const bh: usize = 12;
-    fillRect(dst, stride, w, h, bx0, by, bx0 + bw, by + bh, 0x2a, 0x2a, 0x30);
-    const seg: usize = bw / 5;
-    const pos: usize = step % bw;
-    var i: usize = 0;
-    while (i < seg) : (i += 1) {
-        const x = bx0 + (pos + i) % bw;
-        fillRect(dst, stride, w, h, x, by, x + 1, by + bh, 0xfa, 0xb2, 0x83);
+    if (loader) |view| {
+        view.paint(dst, stride, w, h);
+    } else {
+        // FIXME Keep a minimal native fallback if the declarative scene cannot start.
+        const ts: usize = 5;
+        const title = "CYCLOPS";
+        const tw = title.len * 8 * ts;
+        const tx = if (w > tw) (w - tw) / 2 else 0;
+        const ty = if (h > 220) h / 2 - 90 else 40;
+        drawText(dst, stride, w, h, tx, ty, title, ts, 0x7a, 0xd0, 0xff);
+        const cell = 2 * (2 * 5 + 5);
+        const label = "loading models";
+        const lw = label.len * 8 * 2;
+        const row_w = cell + 8 + lw;
+        const rx = if (w > row_w) (w - row_w) / 2 else 0;
+        const ry = ty + 8 * ts + 28;
+        drawBraille(dst, stride, w, h, rx, ry, BRAILLE[step % BRAILLE.len], 5, 0xfa, 0xb2, 0x83);
+        drawText(dst, stride, w, h, rx + cell + 8, ry, label, 2, 0xc8, 0xc8, 0xd0);
     }
 
     var rect = [4]i32{ 0, 0, @intCast(w), @intCast(h) };
@@ -2296,9 +1711,22 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_BUFFER_SIZE, @ptrCast(&size));
     const cbrc = screen_create_window_buffers(win, 2);
     g_app.log.log(slog.Severity.info, "cyclops: window {d}x{d} buffers rc={d}", .{ size[0], size[1], cbrc });
+    g_app.win = win;
+
+    var loading_ui: ?LoadingUi = LoadingUi.init(std.heap.c_allocator, g_win_w, g_win_h) catch |err| blk: {
+        g_app.log.log(slog.Severity.warning, "cyclops: declarative loader unavailable ({s}); using native fallback", .{@errorName(err)});
+        break :blk null;
+    };
+    defer if (loading_ui) |*view| view.deinit();
+
+    // Post the first complete frame while hidden so the window is never shown with an uninitialized buffer.
+    if (loading_ui) |*view| {
+        renderLoader(0, view);
+    } else {
+        renderLoader(0, null);
+    }
     var vis: i32 = 1;
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_VISIBLE, &vis);
-    g_app.win = win;
 
     //TODO Load the models on a worker thread while the main thread animates the loader LFM 1.7B + Falcon 0.6B F16 are baked into the exe
     var loaded = std.atomic.Value(bool).init(false);
@@ -2310,7 +1738,11 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     var step: usize = 0;
     while (!loaded.load(.acquire)) {
         if (screen_get_event(ctx, lev, 0) != -1) handleEvent(lev); // pick up the WM resize
-        renderLoader(step);
+        if (loading_ui) |*view| {
+            renderLoader(step, view);
+        } else {
+            renderLoader(step, null);
+        }
         step += 1;
         std.Io.sleep(io, .fromMilliseconds(90), .awake) catch {};
     }
@@ -2354,7 +1786,6 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     var snap_time_ns: u64 = 0;
     var track_w: usize = 0;
     var track_h: usize = 0;
-    var track_len: usize = 0;
     var ev: ?*anyopaque = null;
     _ = screen_create_event(&ev);
     while (true) {
@@ -2408,70 +1839,98 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             parsing_instruction = g_app.parsing_instruction;
             g_app.mutex.unlock();
             const query_text = std.mem.sliceTo(&qz, 0);
-            var tracked_image = TrackImage{ .w = 0, .h = 0, .len = 0 };
+            var tracked_image = track_geometry.TrackImage{ .w = 0, .h = 0, .len = 0 };
             if (frame_updated) {
-                tracked_image = resizeTrackRGB(&g_track_input, g_snap[0..snap_len], snap_w, snap_h);
-                if (track_w != 0 and (track_w != tracked_image.w or track_h != tracked_image.h)) clearTrackers();
+                tracked_image = track_geometry.resizeRGB(&tracking.g_track_input, g_snap[0..snap_len], snap_w, snap_h, MAX_FRAME_W, MAX_FRAME_H);
+                if (track_w != 0 and (track_w != tracked_image.w or track_h != tracked_image.h)) tracking.clearNanoTrackers();
                 track_w = tracked_image.w;
                 track_h = tracked_image.h;
-                track_len = tracked_image.len;
-                storeTrackHistory(gen, snap_time_ns, g_track_input[0..tracked_image.len], tracked_image.w, tracked_image.h);
-                const tt0 = if (g_profile) nowNs() else 0;
-                trackStep(g_track_input[0..tracked_image.len], tracked_image.w, tracked_image.h, snap_time_ns);
-                if (g_profile) profileTick(nowNs() - tt0, g_n_vt, 0);
+                if (tracking.storeTrackHistory(gen, snap_time_ns, tracking.g_track_input[0..tracked_image.len], tracked_image.w, tracked_image.h) == .allocation_failed) {
+                    g_app.log.log(slog.Severity.warning, "cyclops: tracker frame history allocation failed; stale-anchor catch-up disabled", .{});
+                }
             }
 
-            // Collect a finished detection (and (re)seed the tracker from it),
-            // then hand the worker the next frame if it's idle.
+            // Snapshot a finished result under the detector lock. The worker
+            // leaves result storage untouched until the UI acknowledges it, so
+            // tracker initialization and history scheduling can happen unlocked.
+            var result_ready = false;
+            var result_same = false;
+            var result_nd: isize = 0;
+            var result_frame_idx: u32 = 0;
+            var result_completed_ns: u64 = 0;
+            var result_time_s: f32 = 0;
             lockMutex(&g_det_mutex);
             if (g_det_result != local_result) {
                 local_result = g_det_result;
-                const nd = g_det_n;
-                const same = g_det_done_query_gen == request_generation and
+                result_ready = true;
+                result_nd = g_det_result_n;
+                result_frame_idx = g_det_frame_idx;
+                result_completed_ns = g_det_done_complete_ns;
+                result_time_s = g_det_time_s;
+                result_same = g_det_done_query_gen == request_generation and
                     query_generation == request_generation and
                     std.mem.eql(u8, std.mem.sliceTo(&g_det_qz_done, 0), std.mem.sliceTo(&qz, 0));
-                if (!same) {
-                    g_det_n = 0;
-                } else if (qz[0] == 0) {
-                    g_det_n = 0;
-                    g_alert_armed = true;
-                } else if (nd > 0) {
-                    const nn: usize = @intCast(nd);
-                    //FIXME Reconcile against current tracks using the detector's anchor timestamp so stable objects do not jump back to stale boxes.
-                    const anchor_size = resizeTrackRGB(&g_track_anchor, g_det_frame[0 .. g_det_w * g_det_h * 3], g_det_w, g_det_h);
-                    reinitTrackers(
-                        g_track_anchor[0..anchor_size.len],
-                        anchor_size.w,
-                        anchor_size.h,
-                        g_det_out[0..nn],
-                        g_det_time_s,
-                        query_generation,
-                        query_text,
-                    );
-                    if (track_geometry.isColorQualifiedVehicleQuery(query_text)) {
-                        replayTrackerHistory(g_det_frame_idx, g_frame_seen);
-                    } else {
-                        for (g_vtracks[0..g_n_vt]) |*track| track.catchup = false;
-                    }
 
-                    if (action == .alert and g_alert_armed) {
-                        g_app.log.log(slog.Severity.notice, "cyclops: \"{s}\" detected ({d}) — {s}", .{
-                            std.mem.sliceTo(&qz, 0), nn, alert[0..alert_len],
-                        });
-                        g_alert_armed = false;
-                    }
-                } else {
-                    clearTrackers();
-                    g_alert_armed = true;
+                if (!result_same) {
+                    g_det_n = 0;
                 }
+            }
+            g_det_mutex.unlock();
 
-                if (same) {
+            if (result_ready) {
+                if (result_same) {
+                    g_det_n = if (result_nd > 0) result_nd else 0;
+                    if (result_nd > 0) g_det_out = g_det_result_out;
+
+                    if (qz[0] == 0) {
+                        g_det_n = 0;
+                        g_alert_armed = true;
+                    } else if (result_nd > 0) {
+                        const nn: usize = @intCast(result_nd);
+                        const anchor_size = track_geometry.resizeRGB(&tracking.g_track_anchor, g_det_frame[0 .. g_det_w * g_det_h * 3], g_det_w, g_det_h, MAX_FRAME_W, MAX_FRAME_H);
+                        tracking.reinitTrackers(
+                            tracking.g_track_anchor[0..anchor_size.len],
+                            anchor_size.w,
+                            anchor_size.h,
+                            g_det_out[0..nn],
+                            result_time_s,
+                            if (nowNs() > g_t0_ns) @as(f32, @floatFromInt(nowNs() - g_t0_ns)) / 1e9 else result_time_s,
+                            query_generation,
+                            query_text,
+                        );
+                        if (track_geometry.isColorQualifiedVehicleQuery(query_text)) {
+                            tracking.scheduleTrackerHistoryCatchup(result_frame_idx, g_frame_seen);
+                        } else {
+                            tracking.cancelTrackerCatchup();
+                        }
+
+                        if (action == .alert and g_alert_armed) {
+                            g_app.log.log(slog.Severity.notice, "cyclops: \"{s}\" detected ({d}) — {s}", .{
+                                std.mem.sliceTo(&qz, 0), nn, alert[0..alert_len],
+                            });
+                            g_alert_armed = false;
+                        }
+                    } else {
+                        tracking.clearNanoTrackers();
+                        g_alert_armed = true;
+                    }
+
                     lockMutex(&g_app.mutex);
                     g_app.refreshing = false;
                     g_app.mutex.unlock();
+                } else {
+                    // A result from an earlier prompt must not leave boxes or
+                    // tracker catch-up associated with the active prompt.
+                    g_det_n = 0;
+                    tracking.cancelTrackerCatchup();
                 }
             }
 
+            // Acknowledge the stable result only after consuming its source
+            // frame and boxes, then queue the next detection if a fresh camera
+            // frame is available.
+            lockMutex(&g_det_mutex);
+            if (result_ready) g_det_busy = false;
             if (frame_updated and qz[0] != 0 and !parsing_instruction and query_generation == request_generation and !g_det_busy and snap_len <= g_det_frame.len) {
                 const now = nowNs();
                 if (g_detect_ms == 0 or g_last_det_ns == 0 or (now -% g_last_det_ns) >= g_detect_ms * 1_000_000) {
@@ -2489,7 +1948,45 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             }
             g_det_mutex.unlock();
 
+            // Start the HUD age immediately before rendering this accepted
+            // result. Completion time is retained separately so UI delivery
+            // delays can still be measured without making the HUD look stale.
+            if (result_ready and result_same and result_nd >= 0 and qz[0] != 0) {
+                const accepted_ns = monotonicNowNs();
+                g_det_ui_accept_ns.store(accepted_ns, .release);
+                if (g_profile and result_completed_ns != 0) {
+                    const accept_delay_ns = if (accepted_ns > result_completed_ns) accepted_ns - result_completed_ns else 0;
+                    g_app.log.log(slog.Severity.info, "cyclops: result accepted query=\"{s}\" ui-delay={d:.1}ms", .{
+                        std.mem.sliceTo(&qz, 0), @as(f64, @floatFromInt(accept_delay_ns)) / 1e6,
+                    });
+                }
+            }
+
             render(g_snap[0..snap_len], snap_w, snap_h, std.mem.sliceTo(&qz, 0), input[0..input_len], action, refreshing);
+
+            // Render first, then perform tracker work. Catch-up is limited to
+            // one historical frame per displayed camera frame; normal tracking
+            // and catch-up have separate timings in CYCLOPS_PROFILE logs.
+            var track_ns: u64 = 0;
+            var catchup_ns: u64 = 0;
+            var catchup_frames: usize = 0;
+            if (frame_updated) {
+                const track_started_ns = if (g_profile) nowNs() else 0;
+                tracking.trackStep(tracking.g_track_input[0..tracked_image.len], tracked_image.w, tracked_image.h, snap_time_ns);
+                if (g_profile) {
+                    const track_ended_ns = nowNs();
+                    track_ns = if (track_ended_ns > track_started_ns) track_ended_ns - track_started_ns else 0;
+                }
+
+                const catchup_started_ns = if (g_profile) nowNs() else 0;
+                catchup_frames = tracking.advanceTrackerHistoryCatchup(1);
+                if (g_profile) {
+                    const catchup_ended_ns = nowNs();
+                    catchup_ns = if (catchup_ended_ns > catchup_started_ns) catchup_ended_ns - catchup_started_ns else 0;
+                    tracking.profileTick(track_ns, catchup_ns, catchup_frames, tracking.g_n_vt, 0, catchup_ended_ns, &g_app.log);
+                }
+            }
+
             dispatchPendingInstruction();
         }
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};

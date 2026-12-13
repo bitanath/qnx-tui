@@ -27,123 +27,57 @@ App           What it is                                                        
 ``qnx-tui`` itself is just a smoke test: it loads the baked model, runs one generation and exits. Each app showcases its own functionality.
 
 
-Components — termcn registry, authored in plain HTML
-----------------------------------------------------
+Component gallery
+-----------------
 
-A termcn-style component set for the QNX terminal, rendered by the Zig ``interface`` registry and authored **in plain HTML**:
+Click a screenshot to view the declarative HTML source for that example. You can find more exampels in apps/examples
 
-.. code-block:: html
+.. |box| image:: apps/examples/screenshots/box.png
+   :target: apps/examples/box.html
+   :alt: Box component example
+   :width: 180px
 
-   <Badge variant="success">Active</Badge>
-   <Alert variant="warning" title="Heads up">disk is almost full</Alert>
-   <progress-bar value="72" label="syncing"/>
+.. |badge| image:: apps/examples/screenshots/badge.png
+   :target: apps/examples/badge.html
+   :alt: Badge component example
+   :width: 180px
 
-Tags are case-insensitive (``<Badge>`` and ``<badge>`` are the same) and every component is a pure state renderer: the app supplies the value, the component draws the frame. Each entry below links to its source under ``apps/examples/`` and to its screenshot under ``apps/examples/screenshots/``; ``apps/examples/kitchen-sink.html`` puts them all on one screen.
+.. |alert| image:: apps/examples/screenshots/alert.png
+   :target: apps/examples/alert.html
+   :alt: Alert component example
+   :width: 180px
 
-Every component links its example markup and its rendered screenshot (all paths are relative to the repository root):
+.. |chat-thread| image:: apps/examples/screenshots/chat-thread.png
+   :target: apps/examples/chat-thread.html
+   :alt: Chat thread example
+   :width: 180px
 
-Typography
-~~~~~~~~~~
+.. |token-usage| image:: apps/examples/screenshots/token-usage.png
+   :target: apps/examples/token-usage.html
+   :alt: Token usage example
+   :width: 180px
 
-* **Badge** — ``apps/examples/badge.html`` — ``apps/examples/screenshots/badge.png``
-* **Tag** — ``apps/examples/tag.html`` — ``apps/examples/screenshots/tag.png``
-* **Link** — ``apps/examples/link.html`` — ``apps/examples/screenshots/link.png``
-* **Big Text** — ``apps/examples/big-text.html`` — ``apps/examples/screenshots/big-text.png``
+.. |table| image:: apps/examples/screenshots/table.png
+   :target: apps/examples/table.html
+   :alt: Table component example
+   :width: 180px
 
-Charts
-~~~~~~
+.. |heatmap| image:: apps/examples/screenshots/heatmap.png
+   :target: apps/examples/heatmap.html
+   :alt: Heat map example
+   :width: 180px
 
-* **Bar Chart** — ``apps/examples/bar-chart.html`` — ``apps/examples/screenshots/bar-chart.png``
-* **Line Chart** — ``apps/examples/line-chart.html`` — ``apps/examples/screenshots/line-chart.png``
-* **Pie Chart** — ``apps/examples/pie-chart.html`` — ``apps/examples/screenshots/pie-chart.png``
-* **Gauge** — ``apps/examples/gauge.html`` — ``apps/examples/screenshots/gauge.png``
-* **Heat Map** — ``apps/examples/heatmap.html`` — ``apps/examples/screenshots/heatmap.png``
-* **Sparkline** — ``apps/examples/sparkline.html`` — ``apps/examples/screenshots/sparkline.png``
-* **Grouped Bars** — ``apps/examples/grouped-bars.html`` — ``apps/examples/screenshots/grouped-bars.png``
-* **Dither Area** — ``apps/examples/dither-area-chart.html`` — ``apps/examples/screenshots/dither-area-chart.png``
-* **Dither Bar** — ``apps/examples/dither-bar-chart.html`` — ``apps/examples/screenshots/dither-bar-chart.png``
-* **Dither Line** — ``apps/examples/dither-line-chart.html`` — ``apps/examples/screenshots/dither-line-chart.png``
-* **Dither Pie** — ``apps/examples/dither-pie-chart.html`` — ``apps/examples/screenshots/dither-pie-chart.png``
-* **Dither Radar** — ``apps/examples/dither-radar-chart.html`` — ``apps/examples/screenshots/dither-radar-chart.png``
-* **Dither Sparkline** — ``apps/examples/dither-sparkline.html`` — ``apps/examples/screenshots/dither-sparkline.png``
+.. |radar| image:: apps/examples/screenshots/dither-radar-chart.png
+   :target: apps/examples/dither-radar-chart.html
+   :alt: Dither radar chart example
+   :width: 180px
 
-Input
-~~~~~
+.. |progress-circle| image:: apps/examples/screenshots/progress-circle.png
+   :target: apps/examples/progress-circle.html
+   :alt: Progress circle example
+   :width: 180px
 
-* **Text Input** — ``apps/examples/text-input.html`` — ``apps/examples/screenshots/text-input.png``
-* **Text Area** — ``apps/examples/text-area.html`` — ``apps/examples/screenshots/text-area.png``
-
-Selection
-~~~~~~~~~
-
-* **Checkbox** — ``apps/examples/checkbox.html`` — ``apps/examples/screenshots/checkbox.png``
-* **Checkbox Group** — ``apps/examples/checkbox-group.html`` — ``apps/examples/screenshots/checkbox-group.png``
-* **Radio Group** — ``apps/examples/radio-group.html`` — ``apps/examples/screenshots/radio-group.png``
-
-Data
-~~~~
-
-* **Card** — ``apps/examples/card.html`` — ``apps/examples/screenshots/card.png``
-* **Key Value** — ``apps/examples/key-value.html`` — ``apps/examples/screenshots/key-value.png``
-* **Table** — ``apps/examples/table.html`` — ``apps/examples/screenshots/table.png``
-* **Diff View** — ``apps/examples/diff-view.html`` — ``apps/examples/screenshots/diff-view.png``
-* **Directory Tree** — ``apps/examples/directory-tree.html`` — ``apps/examples/screenshots/directory-tree.png``
-
-Feedback
-~~~~~~~~
-
-* **Alert** — ``apps/examples/alert.html`` — ``apps/examples/screenshots/alert.png``
-* **Banner** — ``apps/examples/banner.html`` — ``apps/examples/screenshots/banner.png``
-* **Toast** — ``apps/examples/toast.html`` — ``apps/examples/screenshots/toast.png``
-* **Progress Bar** — ``apps/examples/progress-bar.html`` — ``apps/examples/screenshots/progress-bar.png``
-* **Progress Circle** — ``apps/examples/progress-circle.html`` — ``apps/examples/screenshots/progress-circle.png``
-* **Spinner** — ``apps/examples/spinner.html`` — ``apps/examples/screenshots/spinner.png``
-
-Navigation
-~~~~~~~~~~
-
-* **Command Palette** — ``apps/examples/command-palette.html`` — ``apps/examples/screenshots/command-palette.png``
-
-Overlays
-~~~~~~~~
-
-* **Modal** — ``apps/examples/modal.html`` — ``apps/examples/screenshots/modal.png``
-* **Dialog** — ``apps/examples/dialog.html`` — ``apps/examples/screenshots/dialog.png``
-* **Drawer** — ``apps/examples/drawer.html`` — ``apps/examples/screenshots/drawer.png``
-* **Popover** — ``apps/examples/popover.html`` — ``apps/examples/screenshots/popover.png``
-* **Tooltip** — ``apps/examples/tooltip.html`` — ``apps/examples/screenshots/tooltip.png``
-
-AI
-~~
-
-* **Chat Message** — ``apps/examples/chat-message.html`` — ``apps/examples/screenshots/chat-message.png``
-* **Chat Thread** — ``apps/examples/chat-thread.html`` — ``apps/examples/screenshots/chat-thread.png``
-* **Thinking Block** — ``apps/examples/thinking-block.html`` — ``apps/examples/screenshots/thinking-block.png``
-* **Tool Approval** — ``apps/examples/tool-approval.html`` — ``apps/examples/screenshots/tool-approval.png``
-* **Tool Call** — ``apps/examples/tool-call.html`` — ``apps/examples/screenshots/tool-call.png``
-* **File Change** — ``apps/examples/file-change.html`` — ``apps/examples/screenshots/file-change.png``
-* **Model Selector** — ``apps/examples/model-selector.html`` — ``apps/examples/screenshots/model-selector.png``
-* **Streaming Text** — ``apps/examples/streaming-text.html`` — ``apps/examples/screenshots/streaming-text.png``
-* **Token Usage** — ``apps/examples/token-usage.html`` — ``apps/examples/screenshots/token-usage.png``
-
-Layout
-~~~~~~
-
-* **Box** — ``apps/examples/box.html`` — ``apps/examples/screenshots/box.png``
-* **Center** — ``apps/examples/center.html`` — ``apps/examples/screenshots/center.png``
-* **Columns** — ``apps/examples/columns.html`` — ``apps/examples/screenshots/columns.png``
-* **Stack** — ``apps/examples/stack.html`` — ``apps/examples/screenshots/stack.png``
-* **Grid** — ``apps/examples/grid.html`` — ``apps/examples/screenshots/grid.png``
-* **Aspect Ratio** — ``apps/examples/aspect-ratio.html`` — ``apps/examples/screenshots/aspect-ratio.png``
-* **Scroll View** — ``apps/examples/scroll-view.html`` — ``apps/examples/screenshots/scroll-view.png``
-* **Divider** — ``apps/examples/divider.html`` — ``apps/examples/screenshots/divider.png``
-
-Coverage
-~~~~~~~~
-
-Everything above is implemented and has an example. Deliberately out of scope for now: forms (Confirm, Date/Time/File Picker, Form, Form Field, Wizard), utility (Clipboard, Clock, Embedded Terminal, Error Boundary, Image, Keyboard Shortcuts, Log, QR Code, Stopwatch, Timer, Toggle), navigation (Breadcrumb, Menu, Pagination, Sidebar, Tabs, Tabbed Content), selection (Color Picker, Multi Select, Select, Tag Input, Tree Select), data (Data Grid, Git Status, JSON, List, Virtual List), feedback (Skeleton, Status Message), typography (Code, Digits, Gradient, Heading), and the extra input variants.
-
-Two are impractical on this target: **Clipboard** (no QNX backend in OpenTUI) and **Error Boundary** (a React-only concept).
+|box| |badge| |alert| |chat-thread| |token-usage| |table| |heatmap| |radar| |progress-circle|
 
 
 cyclops — camera perception
@@ -186,9 +120,9 @@ A detection is ~1.8s old by the time it lands, so the boxes it returns are stale
 * **Model.** NanoTrack-V3 weights are exported from the SiamTrackers ONNX backbone+head into a compact ``NTRK`` program blob (``python/nanotrack/export.py``), baked into the executable as the ``nanotrack`` named blob (mandatory — the app exits if it fails to load). The Zig runtime is a small ONNX-graph interpreter (Conv/depthwise, HardSwish/HardSigmoid/Sigmoid/Exp, SE GAP/Gemm/Mul, MatMul correlation, Slice/Clip/Concat/Transpose/Reshape).
 * **Params.** template branch 127 input, search 255 input, head 15×15, stride 8, context 0.5, penalty_k 0.16, window_influence 0.46, lr 0.34.
 * **Per-frame flow.** Each box's template is seeded from the detection's anchor frame; every frame crops a search square, runs the search backbone + head, and regresses the box (size/ratio penalty + Hann window). Boxes are tagged with the **detection global time + tracker confidence** (e.g. ``35.6s 1.00``).
-* **Throughput.** int8/SDOT is on by default; the search backbone is batched across boxes for weight reuse (numerically exact, but neutral here); and the boxes are split across the tracker pool (one thread each) within a single frame and joined before render, so all boxes stay in sync. See the "NanoTrack-V3 tracker — fixtures, performance and parity" section for the measured ladder.
+* **Throughput.** int8/SDOT is on by default; the search backbone is batched across boxes for weight reuse (numerically exact, but neutral here); and normal tracking splits boxes across the tracker pool (one thread each) and joins them. Rendering posts the latest camera frame before tracking work starts. Color-qualified prompts catch up from the detector's source frame incrementally (at most one historical frame per rendered frame), outside the detector lock. Set ``CYCLOPS_PROFILE=1`` to log render-loop FPS, normal tracking time, and catch-up time separately. See the "NanoTrack-V3 tracker — fixtures, performance and parity" section for the measured ladder.
 * **Presentation.** Boxes whose tracker confidence is below ``CONF_MIN`` (0.5) are not painted; duplicate/drifted boxes are removed by non-max suppression (IoU 0.5); and the painted count never exceeds the detector's box count (a detection that returns 0 paints none). We never invent extra boxes.
-* ``CYCLOPS_INT8`` (default on) selects the int8/SDOT path; ``CYCLOPS_BATCH=1`` runs the batched backbone; ``CYCLOPS_PROFILE=1`` logs FPS + tracker ms every ~2s; ``CYCLOPS_DETECT_MS`` throttles the detection cadence; ``CYCLOPS_BOTH=1`` overlays the raw (stale) detector boxes; ``CYCLOPS_DUMP_SRC`` dumps anchor frames + boxes.
+* ``CYCLOPS_INT8`` (default on) selects the int8/SDOT path; ``CYCLOPS_BATCH=1`` runs the batched backbone; ``CYCLOPS_PROFILE=1`` logs FPS, per-frame tracking time, and catch-up time every ~2s; ``CYCLOPS_DETECT_MS`` throttles the detection cadence; ``CYCLOPS_BOTH=1`` overlays the raw (stale) detector boxes; ``CYCLOPS_DUMP_SRC`` dumps anchor frames + boxes.
 
 Alerts
 ~~~~~~
@@ -205,7 +139,7 @@ The ``— <message>`` part is the ``message`` field the LFM parser returns (e.g.
 UI
 ~~
 
-QNX Screen has no widget toolkit, so cyclops draws its own: an input line at the bottom (``>`` prompt) and a status bar showing the active action + query, the age of the shown boxes and the box count (e.g. ``HIGHLIGHT: cars   |   9s ago  (13 boxes)``). Keys come from the Screen keyboard event queue (``SCREEN_EVENT_KEYBOARD``); text is drawn with an embedded 8×8 bitmap font.
+QNX Screen has no widget toolkit, so cyclops draws its own: an input line at the bottom (``>`` prompt) and a status bar showing the active action + query, the age of the shown boxes and the box count (e.g. ``HIGHLIGHT: cars   |   9s ago  (13 boxes)``). The age starts when a valid result for the **current prompt** is accepted for rendering, so it excludes inference and result-delivery latency; stale results from older prompts cannot reset it. ``CYCLOPS_PROFILE=1`` separately logs the delay between inference completion and UI acceptance. Keys come from the Screen keyboard event queue (``SCREEN_EVENT_KEYBOARD``); text is drawn with an embedded 8×8 bitmap font.
 
 * **Enter** runs the typed instruction (a "Refreshing" braille-spinner modal appears immediately and dismisses on the first detection for the new query).
 * **Ctrl+C** clears the input line (keeping the current highlight).

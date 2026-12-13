@@ -62,10 +62,15 @@ has "$TMP/sample.epub.out" "The first chapter of the book."
 has "$TMP/sample.epub.out" "The second chapter."
 
 run_doc sample.xlsx
-has "$TMP/sample.xlsx.out" "Planet"
+has "$TMP/sample.xlsx.out" "# Planets"
 has "$TMP/sample.xlsx.out" "Mars"
-has "$TMP/sample.xlsx.out" "| Planet | Moons |"
-has "$TMP/sample.xlsx.out" "| Mars | Phobos,Deimos |"
+has "$TMP/sample.xlsx.out" "| name | diameter_km | moons |"
+has "$TMP/sample.xlsx.out" "| Mars | 6792 | 2 |"
+has "$TMP/sample.xlsx.out" "# Continents"
+has "$TMP/sample.xlsx.out" "| continent | largest_country |"
+has "$TMP/sample.xlsx.out" "| Asia | Russia |"
+has "$TMP/sample.xlsx.out" "| Europe | Russia |"
+has "$TMP/sample.xlsx.out" "| Antarctica | No sovereign country |"
 
 python3 - "$TMP" <<'PY'
 from pathlib import Path
@@ -171,6 +176,73 @@ for phrase in ("Hello bold world!", "Second italic line."):
     if count != 1:
         raise SystemExit(f"TTY pager rendered {phrase!r} {count} times, expected once")
 PY
+
+# Opt-in: this integration check loads GLiDE to exercise the real alert route.
+if [ "${XMAN_TEST_ALERT:-0}" = 1 ]; then
+  python3 - "$KEY" "$REMOTE_BIN" "$TMP/alert.ansi" <<'PY'
+import re
+import os
+import pty
+import select
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+key, remote_bin, output = sys.argv[1:]
+remote = (
+    "export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll; "
+    "export LD_PRELOAD=/proc/boot/libm.so.3; "
+    f"TERM=xterm-256color '{remote_bin}' 'system logs that keep refreshing'"
+)
+command = [
+    "-tt", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+    "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "-i", key,
+    "-p", "2222", "root@127.0.0.1", remote,
+]
+master, slave = pty.openpty()
+child = subprocess.Popen(["ssh", *command], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+os.close(slave)
+received = bytearray()
+try:
+    deadline = time.monotonic() + 180
+    marker = b"The model isn't convinced"
+    while marker not in received and time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], min(1.0, deadline - time.monotonic()))
+        if ready:
+            try:
+                received.extend(os.read(master, 4096))
+            except OSError:
+                break
+        elif child.poll() is not None:
+            break
+    if marker not in received:
+        raise SystemExit("timed out before XMan displayed its Alert view")
+    os.write(master, b"q")
+    deadline = time.monotonic() + 30
+    while child.poll() is None and time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], min(1.0, deadline - time.monotonic()))
+        if ready:
+            try:
+                received.extend(os.read(master, 4096))
+            except OSError:
+                break
+    if child.poll() is None:
+        raise SystemExit("XMan pager did not exit after q")
+    if child.returncode != 0:
+        raise SystemExit(f"XMan alert lookup exited with {child.returncode}")
+    raw = received.decode("utf-8", "replace")
+finally:
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+    os.close(master)
+Path(output).write_text(raw)
+screen = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", raw)
+if "The model isn't convinced" not in screen:
+    raise SystemExit("the XMan lookup did not render its Alert view")
+PY
+fi
 
 printf '\033[Cq' | timeout 15 ssh -tt -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -i "$KEY" -p 2222 root@127.0.0.1 \
   "export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll; export LD_PRELOAD=/proc/boot/libm.so.3; TERM=xterm-256color '$REMOTE_BIN' '$REMOTE_XLSX'" \

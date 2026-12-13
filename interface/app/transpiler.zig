@@ -917,6 +917,11 @@ pub fn emit(gpa: std.mem.Allocator, arena: std.mem.Allocator, doc: Document, opt
         if (e.views.items.len == 0) try e.line("_ = views;");
         e.depth = 0;
     }
+    if (e.args.items.len == 0) {
+        e.depth = 1;
+        try e.line("_ = args;");
+        e.depth = 0;
+    }
 
     try out.appendSlice(gpa, head.items);
     try out.appendSlice(gpa, body.items);

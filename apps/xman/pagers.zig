@@ -6,6 +6,7 @@ const width = @import("width");
 const terminal = @import("terminal");
 const session = @import("session");
 const syntax = @import("syntax.zig");
+const views = @import("views");
 
 pub const Alert = struct {
     variant: components.alert.Variant = .warning,
@@ -27,7 +28,6 @@ pub const Options = struct {
 
 const bg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff);
 const dim = dsl.rgb(0x6b, 0x72, 0x80, 0xff);
-const ink = dsl.rgb(0xee, 0xee, 0xee, 0xff);
 const accent = dsl.rgb(0xfa, 0xb2, 0x83, 0xff);
 const faint = dsl.rgb(0x3a, 0x3a, 0x3a, 0xff);
 
@@ -43,12 +43,21 @@ pub const SourcePage = struct { title: []const u8, lines: []const syntax.Line };
 
 const ALERT_ROWS: usize = 3;
 
-fn alertColor(v: components.alert.Variant) dsl.Color {
+fn alertVariantName(v: components.alert.Variant) []const u8 {
     return switch (v) {
-        .success => dsl.rgb(0x9e, 0xce, 0x6a, 0xff),
-        .@"error" => dsl.rgb(0xe0, 0x6c, 0x75, 0xff),
-        .warning => accent,
-        .info => dim,
+        .success => "success",
+        .@"error" => "error",
+        .warning => "warning",
+        .info => "info",
+    };
+}
+
+fn alertColorHex(v: components.alert.Variant) []const u8 {
+    return switch (v) {
+        .success => "#9ece6a",
+        .@"error" => "#e06c75",
+        .warning => "#fab283",
+        .info => "#6b7280",
     };
 }
 
@@ -384,14 +393,13 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, size: terminal.Size, o: Options) 
         try ui.setFgText(hn, title, accent);
     }
     if (o.alert) |al| {
-        _ = try components.alert.build(ui, root, idx, .{
-            .variant = al.variant,
-            .color = alertColor(al.variant),
-            .muted_fg = dim,
-            .body_fg = ink,
-            .title = if (al.title.len != 0) al.title else null,
-            .message = if (al.message.len != 0) al.message else null,
-        });
+        var alert_views = views.alert.Views{};
+        _ = try views.alert.build(ui, root, idx, arena, .{
+            .variant = alertVariantName(al.variant),
+            .color = alertColorHex(al.variant),
+            .title = al.title,
+            .message = al.message,
+        }, &alert_views);
         idx += 1;
     }
     const body_node = try ui.node(.text, root, idx);

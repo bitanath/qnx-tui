@@ -414,7 +414,7 @@ fn buildInner(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator
     // Feedback
     if (eq(tag, "alert")) return try c.alert.build(g, parent, index, .{
         .variant = parseAlertVariant(str(attrs, "variant", "info")),
-        .color = variantIconColor(str(attrs, "variant", "info")),
+        .color = color(attrs, "color", variantIconColor(str(attrs, "variant", "info"))),
         .muted_fg = C(pal.muted_foreground),
         .body_fg = C(pal.foreground),
         .title = find(attrs, "title"),

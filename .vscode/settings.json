@@ -5,5 +5,9 @@
   //FIXME VS Code's HTML formatter reflows whitespace inside element content, which would silently change `<text>` runs. Keep it off for these files.
   "[html]": {
     "editor.formatOnSave": false
+  },
+  "search.exclude": {
+    "**/libraries": true,
+    "**/build": true
   }
 }
