@@ -132,6 +132,25 @@ for app in xman cyclops; do
     echo "    $app: not built (run ./scripts/build.sh --app $app)"
   fi
 done
+# Keep the guest's root examples directory in sync with the repo. Replacing
+# the directory (rather than just copying over it) removes retired sample files.
+EXAMPLES_DIR="$SCRIPT_DIR/../apps/examples/download"
+EXAMPLES_ARCHIVE="$QNX_ROOT/cache/examples-$$.tar.gz"
+[ -d "$EXAMPLES_DIR" ] || die "missing examples directory: $EXAMPLES_DIR"
+mkdir -p "$QNX_ROOT/cache"
+say "Syncing apps/examples/download into /data/home/root/examples"
+COPYFILE_DISABLE=1 tar -czf "$EXAMPLES_ARCHIVE" --exclude=.DS_Store --exclude='._*' -C "$EXAMPLES_DIR" . \
+  || die "could not archive $EXAMPLES_DIR"
+guest 'rm -rf /data/home/root/examples.next && mkdir -p /data/home/root/examples.next' \
+  || die "could not prepare the guest examples staging directory"
+guest 'tar xzf - -C /data/home/root/examples.next' < "$EXAMPLES_ARCHIVE" \
+  || die "could not stream and extract examples on the guest"
+guest "rm -rf /data/home/root/examples.old && \
+  if [ -d /data/home/root/examples ]; then mv /data/home/root/examples /data/home/root/examples.old; fi && \
+  mv /data/home/root/examples.next /data/home/root/examples && \
+  rm -rf /data/home/root/examples.old" \
+  || die "could not sync examples in the guest"
+rm -f "$EXAMPLES_ARCHIVE"
 # The Terminal icon runs `st /etc/st_boot.sh`; add our bin folder to the shell's PATH.
 guest 'grep -q "/data/qnxgui/bin" /etc/st_boot.sh || sed -i "s#^export PATH=#export PATH=/data/qnxgui/bin:#" /etc/st_boot.sh; true'
 

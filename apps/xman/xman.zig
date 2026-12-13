@@ -17,7 +17,7 @@ pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 
 var io_threaded: std.Io.Threaded = .init_single_threaded;
 pub const io = io_threaded.io();
 
-const GEN_TOKENS: i32 = 8; // decision models don't generate; keep the create call tiny.
+const DECISION_TOKENS: i32 = 8; //HACK  cap each task tightly since Commands are a handful of tokens and decisions ignore max_tokens and never generate
 
 /// *Model, derived the same way interface/app/llms.zig does (the struct is private to agents).
 const ModelPtr = @typeInfo(@typeInfo(@TypeOf(e.model_create)).@"fn".return_type.?).optional.child;
@@ -49,11 +49,7 @@ const SIGFPE: c_int = 8;
 const SIGBUS: c_int = 10;
 const SIGSEGV: c_int = 11;
 
-// Diagnostics: a ReleaseFast build has no safety checks, so an out-of-bounds or
-// null deref is a raw fault, not a Zig panic. The fatal-signal handler records
-// the signal to /data/qnxgui/xman.log (and everything else goes to slog2), so a
-// crash can be diagnosed from off-target.
-var g_crash_fd: c_int = -1;
+var g_crash_fd: c_int = -1; //XXX The fatal-signal handler records the signal to /data/qnxgui/xman.log (and everything else goes to slog2)
 
 fn crashWrite(s: []const u8) void {
     if (g_crash_fd >= 0) _ = std.c.write(g_crash_fd, s.ptr, s.len);
@@ -93,7 +89,7 @@ fn initDiag(argv: [*]const [*:0]const u8, argc: c_int) void {
     kits.log(kits.slog2.Severity.info, "xman: start: {s}", .{lb[0..n]});
 }
 
-/// Read up to `cap` bytes of `path` (O_NONBLOCK), or null if it can't be opened.
+//FIXME Read up to `cap` bytes of `path` (O_NONBLOCK) usually 8MB filesize or null if it can't be opened
 fn readCapped(arena: std.mem.Allocator, path: []const u8, cap: usize) ?[]u8 {
     const z = arena.dupeSentinel(u8, path, 0) catch return null;
     const fd = open(z.ptr, O_RDONLY | O_NONBLOCK, @as(c_int, 0));
@@ -200,6 +196,7 @@ const Args = struct {
     line_number: bool = false,
     header: bool = false,
     force_doc: bool = false,
+    print_command: bool = false, //TODO Ask mode that writes only the chosen command to stdout
 
     fn label(self: Args) []const u8 {
         if (self.file.len != 0 and !std.mem.eql(u8, self.file, "-")) return self.file;
@@ -212,12 +209,14 @@ const USAGE =
     \\
     \\  xman FILE                 view FILE (plain text, or docx/pptx/pdf)
     \\  xman --doc FILE           force FILE to be treated as a document
+    \\  xman COMMAND              show COMMAND's man page (Markdown help)
     \\  xman "PLAIN TEXT"         look up the best-fit QNX command for the text
     \\  xman word1 word2 ...      same (more than one argument is a lookup)
     \\  xman --ask "TEXT"         explicit command lookup
+    \\  xman --print-command TEXT  lookup, print only the command (or NOT_CONVINCED)
     \\
-    \\  Looking up returns a short explanation and a final `command:` line with a
-    \\  placeholder for any operands; xman never runs the command.
+    \\  Help and lookups render Markdown. Press Enter to exit and drop the chosen
+    \\  command at the shell prompt, ready to run; xman never runs it for you.
     \\
     \\  --model PATH              override the GGUF baked into this executable
     \\  --line-number             show a line-number gutter
@@ -266,6 +265,14 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
                 i += 1;
                 args.ask = std.mem.span(argv[i]);
             }
+        } else if (std.mem.eql(u8, arg, "--print-command")) {
+            explicit_ask = true;
+            args.print_command = true;
+            args.mode = .ask;
+            if (i + 1 < n and argv[i + 1][0] != '-') {
+                i += 1;
+                args.ask = std.mem.span(argv[i]);
+            }
         } else if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             args.mode = .help;
         } else if (arg.len != 0 and arg[0] == '-') {
@@ -286,7 +293,7 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
 
     if (args.force_doc) return args;
 
-    // Dispatch: one existing path is a file; anything else (or >1 word) is a lookup.
+    //TODO Dispatch: one existing path is a file; anything else (or >1 word) is a lookup.
     if (positionals.items.len == 1 and pathIsFile(a, std.mem.span(positionals.items[0]))) {
         args.file = std.mem.span(positionals.items[0]);
         return args;
@@ -296,7 +303,7 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
         args.ask = kits.joinArgs(a, positionals.items) catch "";
         return args;
     }
-    return args; // no positionals: viewer on stdin / shell stub
+    return args; //NOTE no positionals: viewer on stdin / shell stub
 }
 
 fn work() void {
@@ -322,7 +329,7 @@ fn runViewer(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
     const path = if (g_args.force_doc) g_args.doc else g_args.file;
     kits.log(kits.slog2.Severity.info, "xman: viewer path={s} tty={d}", .{ path, @as(u8, @intFromBool(terminal.isTty(1))) });
 
-    // Piped stdin with no file is plain text.
+    //NOTE Piped stdin with no file is plain text
     if (path.len == 0 or std.mem.eql(u8, path, "-")) {
         var in: std.ArrayList(u8) = .empty;
         var tmp: [64 * 1024]u8 = undefined;
@@ -351,11 +358,11 @@ fn runViewer(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
         _exit(1);
     };
 
-    // Documents: extract, then show (pager when interactive).
+    //NOTE Documents: extract, then show pager
     if (extract.sniff(bytes)) |kind| {
-        if (extract.extract(arena, bytes, kind)) |text| {
-            if (text.len != 0) {
-                showText(arena, path, text);
+        if (extract.document(arena, bytes, kind)) |doc| {
+            if (doc.pages.len != 0) {
+                showExtractedDocument(arena, path, doc);
                 return;
             }
         } else |e2| {
@@ -377,7 +384,7 @@ fn showText(arena: std.mem.Allocator, path: []const u8, body: []const u8) void {
         kits.out(body);
         return;
     }
-    showPager(.{
+    _ = showPager(.{
         .title = path,
         .lang = bannerFor(path),
         .lines = renderText(arena, path, body),
@@ -386,12 +393,59 @@ fn showText(arena: std.mem.Allocator, path: []const u8, body: []const u8) void {
     });
 }
 
-// MARK: - ask: GLiDE command cascade
+fn showExtractedDocument(arena: std.mem.Allocator, path: []const u8, doc: extract.Document) void {
+    const markdown = extract.renderDocumentMarkdown(arena, doc) catch {
+        kits.note("xman: could not format extracted document\n", .{});
+        return;
+    };
+    if (!terminal.isTty(1)) {
+        kits.out(markdown);
+        if (markdown.len == 0 or markdown[markdown.len - 1] != '\n') kits.out("\n");
+        return;
+    }
+    const pages = arena.alloc(pager.SourcePage, doc.pages.len) catch {
+        kits.out(markdown);
+        return;
+    };
+    for (doc.pages, 0..) |page, index| {
+        const page_markdown = std.fmt.allocPrint(arena, "# {s}\n\n{s}", .{ page.title, page.markdown }) catch {
+            kits.out(markdown);
+            return;
+        };
+        pages[index] = .{
+            .title = page.title,
+            .lines = syntax.renderMarkdown(arena, page_markdown) catch |e2| {
+                kits.dbg("xman: page {d} Markdown render failed ({s})\n", .{ index + 1, @errorName(e2) });
+                kits.out(markdown);
+                return;
+            },
+        };
+    }
+    _ = showPager(.{
+        .title = path,
+        .lang = "markdown",
+        .lines = &.{},
+        .line_numbers = g_args.line_number,
+        .header = g_args.header,
+        .source_pages = pages,
+        .justify = true,
+    });
+}
+
+// MARK: - ask: this is a GLiDE command cascade
+
+fn noticeMessage(a: std.mem.Allocator, page: []const u8) []const u8 {
+    var w = page;
+    if (std.mem.indexOfScalar(u8, w, ',')) |c| w = w[0..c];
+    w = std.mem.trim(u8, w, " \t");
+    if (w.len == 0) return "Not sure which QNX utility fits - try rephrasing, or name the utility directly.";
+    return std.fmt.allocPrint(a, "Not sure this is {s} - try rephrasing, or run xman {s} to read its manual.", .{ w, w }) catch "Not sure this is the right utility - try rephrasing.";
+}
 
 fn loadDecisionModel() ?ModelPtr {
-    const named = e.model_create_ex_named("glide", STATUS, GEN_TOKENS, 0.0, 0.0, 0);
+    const named = e.model_create_ex_named("glide", STATUS, DECISION_TOKENS, 0.0, 0.0, 0);
     if (named != null) return named;
-    return e.model_create_ex(STATUS, GEN_TOKENS, 0.0, 0.0, 0);
+    return e.model_create_ex(STATUS, DECISION_TOKENS, 0.0, 0.0, 0);
 }
 
 fn workAsk(arena: std.mem.Allocator) void {
@@ -410,54 +464,98 @@ fn workAsk(arena: std.mem.Allocator) void {
     }
     kits.log(kits.slog2.Severity.info, "xman: ask \"{s}\"", .{clean});
 
-    var spinner = kits.Spinner{};
-    spinner.start();
-    kits.log(kits.slog2.Severity.info, "xman: loading decision model", .{});
-    const model = loadDecisionModel() orelse {
-        spinner.stop();
-        kits.note("xman: model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
-        _exit(1);
-    };
-    spinner.stop();
-    defer e.model_free(model);
-
-    if (!e.model_is_decision(model)) {
-        kits.note("xman: {s} is not a decision model; xman --ask needs a GLiDE GGUF\n", .{e.model_name(model)[0..e.model_name_len(model)]});
-        _exit(1);
-    }
-
     var db_len: usize = 0;
     const db = e.model_blob("cmds", &db_len) orelse {
         kits.note("xman: command database (cmds blob) is missing; rebuild with the DB baked in\n", .{});
         _exit(1);
     };
 
+    var spinner = kits.Spinner{}; //NOTE intermediate spinner for the whole lookup: model load, decisions and Markdown render.
+    if (!g_args.print_command) spinner.start();
+
+    // HACK Fast path: an exact utility name (`xman mount`) shows the full man page straight from the database
+    if (std.mem.indexOfAny(u8, clean, " \t") == null) {
+        var mbuf: std.ArrayList(u8) = .empty;
+        if (cascade.renderManPage(db[0..db_len], clean, &mbuf, arena)) |paste| {
+            if (g_args.print_command) return printResult(paste);
+            showMarkdown(arena, mbuf.items, paste, null, &spinner);
+            return;
+        }
+    }
+
+    // FIXME GLiDE selects the utility (retrieval shortlist + margin gate) but option selection and command formatting are deterministic and DB-grounded
+    const model = loadDecisionModel() orelse {
+        spinner.stop();
+        kits.note("xman: GLiDE model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
+        _exit(1);
+    };
+    defer e.model_free(model);
+    if (!e.model_is_decision(model)) {
+        spinner.stop();
+        kits.note("xman: {s} is not a decision model; xman --ask needs a GLiDE GGUF\n", .{e.model_name(model)[0..e.model_name_len(model)]});
+        _exit(1);
+    }
+
     var buf: std.ArrayList(u8) = .empty;
-    spinner.start();
-    _ = cascade.ask(model, db[0..db_len], clean, g_args.debug, &buf, arena) catch |err| {
+    const ans = cascade.askGlide(model, db[0..db_len], clean, &buf, arena, null, g_args.debug) catch |err| {
         spinner.stop();
         kits.note("xman: lookup failed: {s}\n", .{cascade.errorMessage(err)});
         _exit(1);
     };
-    spinner.stop();
-    const answer = buf.items;
+    //NOTE Not convinced: use the heuristic that names the best guess and points at its manual
+    const alert: ?[]const u8 = if (ans.convinced) null else if (ans.alert.len != 0) ans.alert else noticeMessage(arena, ans.page);
+    if (g_args.debug and !ans.convinced) kits.note("xman: not convinced (stage): {s}\n", .{ans.alert});
+    if (g_args.print_command) return printResult(ans.paste);
+    showMarkdown(arena, buf.items, ans.paste, alert, &spinner);
+}
 
+fn printResult(paste: []const u8) void {
+    const cmd = std.mem.trim(u8, paste, " \t\r\n");
+    if (cmd.len != 0) {
+        kits.out(cmd);
+    } else {
+        kits.out("NOT_CONVINCED");
+    }
+    kits.out("\n");
+}
+
+//TODO Renders Markdown into the pager and on Enter, drop `paste` to the user to reuse the command
+fn showMarkdown(arena: std.mem.Allocator, md: []const u8, paste: []const u8, alert: ?[]const u8, spinner: *kits.Spinner) void {
     if (terminal.isTty(1)) {
-        const lines = syntax.renderMarkdown(arena, answer) catch |e2| {
+        const lines = syntax.renderMarkdown(arena, md) catch |e2| {
+            spinner.stop();
             kits.note("xman: render failed ({s})\n", .{@errorName(e2)});
             _exit(1);
         };
-        showPager(.{
-            .title = "xman --ask",
+        spinner.stop();
+        const al: ?pager.Alert = if (alert) |m| .{
+            .variant = .warning,
+            .title = "The model isn't convinced",
+            .message = clipForTerminal(arena, m),
+        } else null;
+        if (showPager(.{
+            .title = "xman",
             .lang = "markdown",
             .lines = lines,
             .line_numbers = false,
             .header = false,
-        });
+            .paste = paste,
+            .alert = al,
+        })) showUseCommand(paste);
     } else {
-        kits.out(answer);
-        if (answer.len == 0 or answer[answer.len - 1] != '\n') kits.out("\n");
+        spinner.stop();
+        if (alert) |m| kits.note("xman: the model isn't convinced — {s}\n", .{m});
+        kits.out(md);
+        if (md.len == 0 or md[md.len - 1] != '\n') kits.out("\n");
     }
+}
+
+// NOTE Keep Alert on a single row by trim the message to roughly what fits beside icon + title
+fn clipForTerminal(arena: std.mem.Allocator, msg: []const u8) []const u8 {
+    const w = terminal.size().w;
+    const budget: usize = if (w > 34) w - 34 else 8;
+    if (msg.len <= budget) return msg;
+    return std.fmt.allocPrint(arena, "{s}…", .{msg[0 .. budget - 1]}) catch msg;
 }
 
 fn sanitizeQuestion(arena: std.mem.Allocator, q: []const u8) []const u8 {
@@ -482,7 +580,7 @@ fn sanitizeQuestion(arena: std.mem.Allocator, q: []const u8) []const u8 {
     return std.mem.trim(u8, out.items, " ");
 }
 
-// MARK: - rendering helpers
+// MARK: - rendering helpers like printing the command after decided
 
 fn bannerFor(path: []const u8) []const u8 {
     return if (syntax.isTable(path) != null) "table" else syntax.detect(path).name();
@@ -531,21 +629,28 @@ fn csvLines(arena: std.mem.Allocator, text: []const u8, delim: u8) ![]syntax.Lin
     return out.toOwnedSlice(arena);
 }
 
-fn showPager(opts: pager.Options) void {
+fn showPager(opts: pager.Options) bool {
     if (!terminal.isTty(1)) {
         for (opts.lines) |ln| {
             for (ln) |run| kits.out(run.bytes);
             kits.out("\n");
         }
-        return;
+        return false;
     }
     const gpa = std.heap.page_allocator;
     const size = terminal.size();
     kits.log(kits.slog2.Severity.info, "xman: pager start lines={d} {d}x{d}", .{ opts.lines.len, size.w, size.h });
-    pager.run(gpa, io, size, opts) catch |e2| {
+    return pager.run(gpa, io, size, opts) catch |e2| {
         kits.note("xman: pager failed ({s})\n", .{@errorName(e2)});
         _exit(1);
     };
+}
+
+fn showUseCommand(cmd: []const u8) void {
+    if (cmd.len == 0) return;
+    kits.out("\nUse: ");
+    kits.out(cmd);
+    kits.out("\n\n");
 }
 
 fn workThread() void {

@@ -8,7 +8,7 @@ const hyper = @import("accelerator.zig");
 
 const V8 = @Vector(8, f32);
 
-pub const Box = extern struct { x: f32, y: f32, h: f32, w: f32 };
+pub const Box = extern struct { x: f32, y: f32, h: f32, w: f32, score: f32 };
 
 const MAX_SEQ_CAP: usize = 2048;
 
@@ -112,7 +112,6 @@ pub var g_prof: [12]u64 = [12]u64{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 pub var g_dec_ns: u64 = 0;
 pub var g_dec_steps: u64 = 0;
 pub var g_prep_ns: u64 = 0;
-
 
 fn metaU32(gguf: *c.GGUFMetadata, name: []const u8, comptime def: usize) usize {
     return @intFromFloat(gguf.number_meta.get(name) orelse @as(f64, @floatFromInt(def)));
@@ -816,6 +815,25 @@ fn argmax(x: []const f32) usize {
     return bi;
 }
 
+//TODO Probability of a generated structural token as useful per-box estimate to display on BBox
+fn tokenProbability(logits: []const f32, token: usize) f32 {
+    if (token >= logits.len or logits.len == 0) return 0;
+    var max_logit: f32 = -std.math.inf(f32);
+    for (logits) |v| {
+        if (std.math.isFinite(v) and v > max_logit) max_logit = v;
+    }
+    if (!std.math.isFinite(max_logit)) return 0;
+    if (!std.math.isFinite(logits[token])) return 0;
+    var denom: f64 = 0;
+    for (logits) |v| {
+        if (!std.math.isFinite(v)) continue;
+        denom += @exp(@as(f64, v) - @as(f64, max_logit));
+    }
+    if (!(denom > 0)) return 0;
+    const numer = @exp(@as(f64, logits[token]) - @as(f64, max_logit));
+    return @floatCast(std.math.clamp(numer / denom, 0.0, 1.0));
+}
+
 pub fn isFalcon(ctx: *c.Context) bool {
     if (ctx.config) |cfg| return cfg.is_falcon_perception;
     return false;
@@ -995,7 +1013,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
         pos_hw[t * 2 + 1] = std.math.nan(f32);
     }
 
-    // tpos: cls + image-block tokens share tpos 0; text increments afterwards.
+    //NOTE tpos: cls + image-block tokens share tpos 0; text increments afterwards.
     {
         var cum: i64 = 0;
         for (0..L) |t| {
@@ -1005,7 +1023,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
             pos_t[t] = cum - 1;
         }
     }
-    // spatial positions for img tokens (h-major, w-minor, linspace -lim..lim)
+    //NOTE spatial positions for img tokens (h-major, w-minor, linspace -lim..lim)
     {
         const xlim = @sqrt(@as(f32, @floatFromInt(pw)) / @as(f32, @floatFromInt(phh)));
         const ylim = @sqrt(@as(f32, @floatFromInt(phh)) / @as(f32, @floatFromInt(pw)));
@@ -1028,6 +1046,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
 
     var boxes: usize = 0;
     var pending: ?[2]f32 = null;
+    var pending_confidence: f32 = 0;
     var hist: [100][2]f32 = undefined;
     var n_hist: usize = 0;
     var streak: usize = 0;
@@ -1042,6 +1061,7 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
         var cxy: [2]f32 = .{ 0, 0 };
         var shw: [2]f32 = .{ 0, 0 };
         if (tok == cfg.coord_token_id) {
+            const coordinate_confidence = tokenProbability(f.s.logits[0..cfg.vocab], @intCast(tok));
             headDecode(ctx, f, hneg, f.w.coord_dec_w1, f.w.coord_dec_w2, cfg.coord_dec_dim, cfg.coord_out_dim);
             cxy = pickCoord(f, cfg.coord_bins, hist[0..n_hist]);
             if (n_hist < hist.len) {
@@ -1054,12 +1074,20 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
             }
             if (streak >= 12 or n_hist >= 100) stopped = true;
             pending = cxy;
+            pending_confidence = coordinate_confidence;
         } else if (tok == cfg.size_token_id) {
+            const size_confidence = tokenProbability(f.s.logits[0..cfg.vocab], @intCast(tok));
             headDecode(ctx, f, hneg, f.w.size_dec_w1, f.w.size_dec_w2, cfg.size_dec_dim, cfg.size_out_dim);
             shw = pickSize(f, cfg.size_bins);
             if (pending) |xy| {
                 if (boxes < max_out) {
-                    out[boxes] = .{ .x = xy[0], .y = xy[1], .h = shw[0], .w = shw[1] };
+                    out[boxes] = .{
+                        .x = xy[0],
+                        .y = xy[1],
+                        .h = shw[0],
+                        .w = shw[1],
+                        .score = @sqrt(pending_confidence * size_confidence),
+                    };
                     boxes += 1;
                 }
                 pending = null;
@@ -1086,21 +1114,27 @@ pub fn detect(ctx: *c.Context, rgb: []const u8, w: usize, h: usize, query_ids: [
     if (std.c.getenv("FALCON_PROFILE") != null) {
         std.debug.print("prof ms: prep={d} emb={d} img={d} rope={d} norm={d} qkv={d} qkrope={d} attn={d} wo={d} ffnnorm={d} ffn={d} out={d} pre={d} | dec={d}/{d}steps\n", .{
             g_prep_ns / 1_000_000,
-            g_prof[0] / 1_000_000, g_prof[1] / 1_000_000, g_prof[2] / 1_000_000, g_prof[3] / 1_000_000,
-            g_prof[4] / 1_000_000, g_prof[5] / 1_000_000, g_prof[6] / 1_000_000, g_prof[7] / 1_000_000,
-            g_prof[8] / 1_000_000, g_prof[9] / 1_000_000, g_prof[10] / 1_000_000, g_prof[11] / 1_000_000,
-            g_dec_ns / 1_000_000, g_dec_steps,
+            g_prof[0] / 1_000_000,
+            g_prof[1] / 1_000_000,
+            g_prof[2] / 1_000_000,
+            g_prof[3] / 1_000_000,
+            g_prof[4] / 1_000_000,
+            g_prof[5] / 1_000_000,
+            g_prof[6] / 1_000_000,
+            g_prof[7] / 1_000_000,
+            g_prof[8] / 1_000_000,
+            g_prof[9] / 1_000_000,
+            g_prof[10] / 1_000_000,
+            g_prof[11] / 1_000_000,
+            g_dec_ns / 1_000_000,
+            g_dec_steps,
         });
         g_prof = [12]u64{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         g_dec_ns = 0;
         g_dec_steps = 0;
         g_prep_ns = 0;
     }
-    // A genuine detection ends with the model's stop token (eos or end-of-query). The
-    // open-vocab detector running away on a frame where the query is absent ("scan")
-    // instead fills the whole step budget with a dense sweep of near-identical boxes and
-    // never stops. Reject that: it produced tens of spurious boxes where the reference
-    // sees one (or none). Legitimate multi-object frames do conclude with a stop token.
-    if (!ended_stop) return 0;
+
+    if (!ended_stop) return 0; //FIXME A genuine detection ends with the model's stop token (eos or end-of-query) instead of runaway dets on ambiguous query
     return boxes;
 }

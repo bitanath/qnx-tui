@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$(cd "$(dirname "$0")/.." && pwd)/tests/lib.sh"
 
-usage() { printf 'usage: %s [--app xman] [--model LFM] [--clean]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s [--app xman|cyclops]... [--clean]\n' "$0" >&2; exit 2; }
 
 APP_NAMES=(xman cyclops)
 app_model() { case "$1" in xman) printf 'GLIDE2B' ;; cyclops) printf 'FALCON' ;; *) printf 'LFM' ;; esac; }
@@ -18,34 +18,27 @@ model_fields() {
   esac
 }
 
-BUILD_FRAMEWORK=1
 CLEAN=0
 APPS=()
-MODEL="LFM"
 while [ $# -gt 0 ]; do
   case "$1" in
     --app)
       [ $# -ge 2 ] || usage
-      APPS=("$2"); BUILD_FRAMEWORK=0; shift 2 ;;
-    --model)
-      [ $# -ge 2 ] || usage
-      MODEL="$2"; shift 2 ;;
+      APPS+=("$2"); shift 2 ;;
     --clean) CLEAN=1; shift ;;
     -h|--help)
       cat <<'USAGE'
 qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
 
-  ./scripts/build.sh [--app xman] [--model LFM] [--clean]
+  ./scripts/build.sh [--app xman|cyclops]... [--clean]
 
-Builds the framework's smoke-test binary (qnx-tui) plus the apps in apps/ (xman).
-Each gets its OWN GGUF **baked into the executable**:
+Builds both apps by default. Each app gets its own GGUF **baked into the executable**:
 
-  qnx-tui  framework smoke test          --model (default LFM)
+  cyclops  open-vocabulary camera        Falcon-Perception-0.6B + LFM + NanoTrack
   xman     view text/documents + command lookup   GLiDE-2B
 
-`--app NAME` builds only that app (and skips the framework binary); `--model` overrides
-the framework binary's model only — the apps keep their fixed models. Neither flag
-downloads anything: scripts/download.sh does that.
+Use `--app NAME` to build only one app; it may be repeated to select both explicitly.
+The script does not download models: scripts/download.sh does that.
 
 Cleans everything it generated last time, then:
   1. provisions the QNX-patched Zig std            -> libraries/zig-lib
@@ -58,8 +51,7 @@ Cleans everything it generated last time, then:
 
 Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final link.
 
-`--clean` removes the generated artifacts (interface/build except model.zig, libraries/zig-lib,
-the uucode tables) and exits.
+`--clean` removes generated artifacts (interface/build, libraries/zig-lib, uucode tables) and exits.
 
 This only produces the binaries; it does not touch the guest. ./tests/desktop.sh boots the
 QNX desktop on QEMU and prints the VNC link.
@@ -68,16 +60,10 @@ USAGE
     *) usage ;;
   esac
 done
-[ "${#APPS[@]}" -ne 0 ] || APPS=("xman")
+[ "${#APPS[@]}" -ne 0 ] || APPS=("cyclops" "xman")
 for a in "${APPS[@]}"; do
   printf '%s\n' "${APP_NAMES[@]}" | grep -qx "$a" || { printf 'error: unknown app %s\n' "$a" >&2; usage; }
 done
-
-case "$(printf '%s' "$MODEL" | tr '[:lower:]' '[:upper:]')" in
-  LFM) MODEL="LFM" ;;
-  *) printf 'error: --model takes LFM (got %s)\n' "$MODEL" >&2; usage ;;
-esac
-read -r MODEL_NAME MODEL_FILE <<<"$(model_fields "$MODEL")"
 
 N="$ROOT/libraries/opentui/packages/native"
 U="$N/zig-deps/uucode-opentui"
@@ -103,19 +89,13 @@ pub const name = "$2";
 EOF
 }
 
-write_flags_zig() { # <path> <true|false>
-  cat > "$1" <<EOF
-pub const selftest = $2;
-EOF
-}
-
 if [ "$CLEAN" = 1 ]; then
-  echo "clean: removing generated build artifacts (keeping $B/model.zig)"
+  echo "clean: removing generated build artifacts"
   if [ -d "$B" ]; then
-    find "$B" -mindepth 1 -maxdepth 1 ! -name model.zig -exec rm -rf {} +
+    find "$B" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
   fi
   rm -rf "$ZLIB" "$U/src/z_tables.zig"
-  echo "   removed: interface/build (except model.zig), libraries/zig-lib, uucode tables"
+  echo "   removed: interface/build, libraries/zig-lib, uucode tables"
   exit 0
 fi
 
@@ -130,12 +110,9 @@ step 1/8 "clean: removing whatever a previous build generated"
 rm -rf "$B/obj" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
 for n in "${APP_NAMES[@]}"; do rm -rf "$B/$n"; done
 mkdir -p "$B" "$B/obj" "$B/bin"
+rm -f "$B/bin/qnx-tui_$ARCH" "$B/bin/qnx-tui_selftest_$ARCH"
 echo "   cleared objects, generated views, libraries/zig-lib, uucode tables (bin/ kept)"
 
-write_model_zig "$B/model.zig" "$MODEL_NAME"
-write_flags_zig "$B/flags_framework.zig" false
-write_flags_zig "$B/flags_probe.zig" true
-echo "   framework model: $MODEL_NAME ($MODEL_FILE)"
 for n in "${APPS[@]}"; do
   echo "   app $n model: $(app_model "$n")"
 done
@@ -215,6 +192,7 @@ KITS=( --dep agents --dep llms --dep terminal \
   -Mkits="$ROOT/interface/app/kits.zig" \
   -Mqnx_tail="$ROOT/interface/library/qnx_tail.zig" \
   -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
+INTENT=( -Mintent="$ROOT/apps/xman/intents.zig" )
 SPARK=( --dep dither_utils -Msparkline_utils="$ROOT/interface/utils/sparkline_utils.zig" )
 DITHER=( -Mdither_utils="$ROOT/interface/utils/dither_utils.zig" )
 IFACE=( --dep dsl --dep spec --dep components --dep width --dep sparkline_utils --dep dither_utils --dep theme \
@@ -233,17 +211,6 @@ zig_obj() { # zig_obj <root> <out.o> [extra zig args...]
 step 5/8 "compile the Zig objects"
 echo "   kernels: -mcpu=$MCPU (dotprod/i8mm/fullfp16 gate the GEMM paths)"
 
-if [ "$BUILD_FRAMEWORK" = 1 ]; then
-  echo "   qnx-tui (smoke test, model $MODEL)"
-  zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_$ARCH.o" \
-    --dep agents --dep build_opts --dep model --dep build_flags \
-    -Mroot="$ROOT/interface/app/main.zig" \
-    --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
-    -Mbuild_opts="$Q/build_opts_qnx.zig" \
-    -Mmodel="$B/model.zig" \
-    -Mbuild_flags="$B/flags_framework.zig"
-fi
-
 for n in "${APPS[@]}"; do
   am="$(app_model "$n")"
   read -r amname amfile <<<"$(model_fields "$am")"
@@ -251,13 +218,13 @@ for n in "${APPS[@]}"; do
   echo "   $n (self-contained app, model $am)"
   case "$n" in
     xman)
-      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
+      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views \
         --dep scene --dep terminal --dep session --dep components --dep kits \
-        --dep width --dep table_format )
+        --dep width --dep table_format --dep intent )
       MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
       EXTRA=( "${SPEC[@]}" "${THEME[@]}" "${WIDTH[@]}" "${TABLE[@]}" "${STREAM[@]}" \
         "${COMPONENTS[@]}" "${SPARK[@]}" "${DITHER[@]}" "${IFACE[@]}" \
-        "${SESSION_MODULE[@]}" "${KITS[@]}" ) ;;
+        "${SESSION_MODULE[@]}" "${KITS[@]}" "${INTENT[@]}" ) ;;
     cyclops)
       ROOT_DEPS=( --dep agents --dep model --dep llms --dep qnx_slog2 )
       MORE=( -Mqnx_slog2="$ROOT/interface/library/qnx_slog2.zig" )
@@ -282,18 +249,6 @@ for n in "${APPS[@]}"; do
     ${MORE[@]+"${MORE[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}
 done
 
-echo "   qnx-tui_selftest (main.zig --selftest, full UI, no model)"
-zig_obj "$ROOT/interface/app/main.zig" "$B/obj/qnx-tui_selftest_$ARCH.o" \
-  --dep agents --dep build_opts --dep model --dep build_flags \
-  --dep dsl --dep components --dep interface --dep cli_status \
-  --dep spec --dep streaming_status --dep theme \
-  -Mroot="$ROOT/interface/app/main.zig" \
-  --dep build_opts -Magents="$ROOT/interface/agents/index.zig" \
-  -Mbuild_opts="$Q/build_opts_qnx.zig" \
-  -Mmodel="$B/model.zig" \
-  -Mbuild_flags="$B/flags_probe.zig" \
-  "${OT[@]}"
-
 ls -l "$B/obj"/*.o | awk '{printf "   %8.1f KB  %s\n", $5/1024, $9}'
 
 ensure_host
@@ -301,9 +256,7 @@ step 6/8 "qcc link (Yoga + shims + qcc) inside qnx-qsc"
 CB="$(hostpath "$B")"
 CROOT="$(hostpath "$ROOT")"
 UI_BINS=""
-[ "$BUILD_FRAMEWORK" = 1 ] && UI_BINS="qnx-tui"
 for n in "${APPS[@]}"; do UI_BINS="$UI_BINS $n"; done
-UI_BINS="$UI_BINS qnx-tui_selftest"
 docker exec qnx-qsc bash -c "
   set -e
   source '$SDP_C/qnxsdp-env.sh' >/dev/null 2>&1
@@ -416,7 +369,6 @@ print(f"      -> {os.path.getsize(exe)} bytes total")
 PY
 }
 
-[ "$BUILD_FRAMEWORK" = 1 ] && bake qnx-tui "$MODEL_FILE"
 for n in "${APPS[@]}"; do
   if [ "$n" = cyclops ]; then
     # HACK we add TWO llms to the blob markers and load using embedded files zig $QNX_AGENT_MODEL_LFM / $QNX_AGENT_MODEL_FALCON (approach B).
@@ -424,7 +376,8 @@ for n in "${APPS[@]}"; do
     read -r _ falconfile <<<"$(model_fields FALCON)"
     bake_multi cyclops lfm "$lfmfile" falcon "$falconfile" nanotrack "python/nanotrack/nanotrack_v3.bin"
   elif [ "$n" = xman ]; then
-    # HACK GLiDE-2B decision model ("glide") + the command database ("cmds") -> load using embedded files
+    # GLiDE-2B ("glide") selects the utility; command output is deterministic.
+    # "cmds" is the embedded command database.
     read -r _ amfile <<<"$(model_fields GLIDE2B)"
     bake_multi xman glide "$amfile" cmds "python/fixtures/dataset_qnx_commands.json"
   else

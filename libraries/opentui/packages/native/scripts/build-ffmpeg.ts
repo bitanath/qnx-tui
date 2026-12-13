@@ -15,7 +15,7 @@ import { availableParallelism } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-// Builds the minimal static FFmpeg that native video links. See src/vendor/ffmpeg/README.md.
+// Builds the minimal static FFmpeg that native video links. See the FFmpeg section of the repository README.rst.
 const VERSION = "9.0.2"
 const SHA256 = "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
 const URL = `https://ffmpeg.org/releases/ffmpeg-${VERSION}.tar.xz`

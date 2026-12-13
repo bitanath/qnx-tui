@@ -1,17 +1,12 @@
-// cyclops — generic open-vocabulary camera app for QNX Screen.
-//
-// Type a freeform instruction in the window (e.g. "Alert me when you spot a
-// bike", "highlight all cars", "highlight the red bike"). On Enter the baked
-// LFM parses it into {action, query, message}; Falcon-Perception detects
-// `query` on the live camera frames; boxes are drawn and, for "alert", a slog2
-// line is written. The camera is the QNX Camera Library (libcam) — real cameras
-// or the demo's `file_camera` virtual camera are consumed identically.
+//TODO cyclops — generic open-vocabulary camera app for QNX Screen that can detect both "Car" and "Red BMW" using Falcon Perception-600M on pure CPU inference (0.5fps)
+//NOTE Also logs to slog2info in order for downstream utilities to act on -> Utilizes LFM3 1.7B pure CPU (~100 tok/s prefill) to map user intents to keywords/actions
 
 const std = @import("std");
 const e = @import("agents");
 const build_model = @import("model");
 const llms = @import("llms");
 const slog = @import("qnx_slog2");
+const track_geometry = @import("tracker.zig");
 
 pub const std_options: std.Options = .{ .page_size_min = 4096, .page_size_max = 4096 };
 
@@ -157,18 +152,15 @@ const LFM_SYSTEM =
     "\"clear\" when the user wants to stop or remove the detection boxes/tracking " ++
     "(clear, clear tracking, remove boxes, reset, stop detecting), otherwise \"highlight\". " ++
     "query is the object phrase to detect, verbatim and without articles (e.g. bike, red " ++
-    "bike, cars); for \"clear\" it may be empty. message is one short sentence logged when " ++
+    "bike, red car, cars). Preserve every visual qualifier, especially colors; never reduce " ++
+    "\"red car\" to just \"car\". For \"clear\" query may be empty. message is one short sentence logged when " ++
     "the object is seen (for alert). No prose, no code fences.";
 
-//MARK: - camera (libcam, guest-only: bound at runtime)
+//MARK: - camera (libcam, guest-only: bound at runtime) detector input capped at 512 to tradeoff accuracy/speed
+const DETECT_MAX_DIM: usize = 512;
 
-// Cap on the detector input's longer side. The official processor's max_dimension is
-// 1024; lowering it cuts the image-token count (and the O(L^2) attention that dominates
-// a frame) at some detection-detail cost. 448 -> 448x256 (465 tokens vs 897 at full
-// res, ~1.9x) keeps bike/car counts on the fixtures; below that car detection collapses.
-const DETECT_MAX_DIM: usize = 448;
-
-const CameraBuffer = extern struct {    frametype: i32,
+const CameraBuffer = extern struct {
+    frametype: i32,
     _pad0: u32 = 0,
     framesize: u64,
     framebuf: ?[*]u8,
@@ -177,9 +169,7 @@ const CameraBuffer = extern struct {    frametype: i32,
     frametimestamp: i64,
     frameorientation: i32,
     reserved: [4]u32,
-    // The framedesc union (camera_framedesc_t) is 8-byte aligned (int64_t
-    // members), so 4 bytes of padding precede it; without this, height/width/
-    // stride read from the wrong offsets.
+    //XXX camera_framedesc_t is 8-byte aligned (int64_t), so 4 bytes of padding precede it; without this, height/width/ stride read from the wrong offsets.
     _pad1: u32 = 0,
     height: u32,
     width: u32,
@@ -190,7 +180,7 @@ extern "c" fn sleep(seconds: c_uint) c_uint;
 extern "c" fn dlopen(file: [*:0]const u8, mode: c_int) ?*anyopaque;
 extern "c" fn dlsym(handle: ?*anyopaque, name: [*:0]const u8) ?*anyopaque;
 
-// camera_handle_t is int32_t (not a pointer); units are int enums.
+//MARK: - camera functions
 const CamOpenFn = *const fn (i32, u32, *i32) callconv(.c) i32;
 const CamCloseFn = *const fn (i32) callconv(.c) i32;
 const CamStartFn = *const fn (i32, ?*const fn (i32, ?*anyopaque, ?*anyopaque) callconv(.c) void, ?*const anyopaque, ?*anyopaque) callconv(.c) i32;
@@ -199,8 +189,7 @@ const CamReturnFn = *const fn (i32, ?*anyopaque) callconv(.c) i32;
 const Libcam = struct { open: CamOpenFn, close: CamCloseFn, start: CamStartFn, ret: CamReturnFn };
 
 fn loadLibcam() ?Libcam {
-    // The QNX Camera Library is libcamapi.so.1 (the file_camera/USB camera API);
-    // libcam.so.2 is the unrelated SCSI CAM library and does not export camera_open.
+    // The QNX Camera Library is libcamapi.so.1 (file_camera/USB camera API)
     const names = [_][:0]const u8{ "libcamapi.so.1", "libcamapi.so", "/data/qnxgui/usr/lib/libcamapi.so.1", "/usr/lib/libcamapi.so.1", "/data/qnxgui/libcamapi.so.1" };
     var h: ?*anyopaque = null;
     for (names) |n| {
@@ -219,7 +208,7 @@ var g_cam: Libcam = undefined;
 
 const CAMERA_MODE_RW: u32 = 15; // PREAD|PWRITE|DREAD|DWRITE
 
-//MARK: - Screen
+//MARK: - Screen utilities for showing camera feed
 
 extern "c" fn screen_create_context(ctx: *?*anyopaque, flags: i32) i32;
 extern "c" fn screen_create_window(win: *?*anyopaque, ctx: ?*anyopaque) i32;
@@ -244,7 +233,7 @@ extern "c" fn screen_get_display_property_iv(disp: ?*anyopaque, pname: i32, pval
 
 const SCREEN_APPLICATION_CONTEXT: i32 = 0;
 const SCREEN_PROPERTY_FORMAT: i32 = 14;
-const SCREEN_FORMAT_RGBA8888: i32 = 8;
+const SCREEN_FORMAT_RGBA8888: i32 = 8; //NOTE RGB is where its at but the screen by default flips it to BGR (handle display)
 const SCREEN_PROPERTY_USAGE: i32 = 48;
 const SCREEN_USAGE_READ: i32 = 1 << 1;
 const SCREEN_USAGE_WRITE: i32 = 1 << 2;
@@ -269,7 +258,6 @@ const SCREEN_PROPERTY_POSITION: i32 = 35;
 const SCREEN_PROPERTY_SOURCE_SIZE: i32 = 42;
 const SCREEN_EVENT_PROPERTY: i32 = 2;
 
-// keycodes (sys/keycodes.h): SYM < PUA is a Unicode codepoint; above is a KEYCODE_*.
 const KEY_DOWN: i32 = 0x1;
 const KEYMOD_CTRL: i32 = 1 << 1; // sys/keycodes.h
 const UNICODE_PUA_FIRST: i32 = 0xe000;
@@ -278,7 +266,7 @@ const KEYCODE_RETURN: i32 = KEYCODE_PC_KEYS + 0x0D;
 const KEYCODE_BACKSPACE: i32 = KEYCODE_PC_KEYS + 0x08;
 const KEYCODE_ESCAPE: i32 = KEYCODE_PC_KEYS + 0x1B;
 
-//MARK: - app state
+//MARK: - app state structs and options
 
 const Action = enum { highlight, alert, clear };
 
@@ -291,20 +279,25 @@ const App = struct {
     log: slog.Logger = .{},
     mutex: std.atomic.Mutex = .unlocked,
 
-    // detector target + last alert text (guarded by mutex)
-    query_z: [65]u8 = undefined, // null-terminated
+    //MARK: detector target + last alert text (guarded by mutex)
+    query_z: [65]u8 = undefined,
     query_len: usize = 0,
     action: Action = .highlight,
     alert_msg: [160]u8 = undefined,
     alert_len: usize = 0,
 
-    // input line (guarded by mutex)
+    //MARK:  input line (guarded by mutex)
     input: [96]u8 = undefined,
     input_len: usize = 0,
-    // true between submitting a new query and the first detection for it
-    refreshing: bool = false,
+    refreshing: bool = false, //FIXME: placeholder activates immediately after a new query and immediately before first detect
+    instruction_pending: bool = false,
+    parsing_instruction: bool = false,
+    request_generation: u32 = 0,
+    query_generation: u32 = 0,
+    pending_instruction: [96]u8 = undefined,
+    pending_instruction_len: usize = 0,
 
-    // detection results (camera thread only)
+    //MARK: detection results (camera thread only)
     boxes: [64]e.Box = undefined,
     n_boxes: usize = 0,
     frame_idx: usize = 0,
@@ -313,21 +306,22 @@ const App = struct {
 
 var g_app: App = .{};
 
-/// Set by Ctrl+Q in the input handler; the main loop exits when set.
-var g_quit = std.atomic.Value(bool).init(false);
+var g_quit = std.atomic.Value(bool).init(false); //TODO we do using either Esc or Ctrl+q
+var g_ui_dirty = std.atomic.Value(bool).init(false);
+var g_show_detection = false;
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern "c" fn sysconf(name: c_int) c_long;
 const SC_NPROCESSORS_ONLN: c_int = 91; // QNX <confname.h>
 
-/// The QNX-patched std has no std.Thread.Mutex; std.atomic.Mutex is spin-only.
-/// The lock is only ever held for a short snapshot/copy, so spinning is fine.
 fn lockMutex(m: *std.atomic.Mutex) void {
     while (!m.tryLock()) std.atomic.spinLoopHint();
 }
 
-// Latest camera frame, filled by the viewfinder callback and rendered on the
-// main thread: Screen calls must come from the thread that owns the context.
+fn lockEngine() void {
+    while (!g_engine_lock.tryLock()) sleepMs(2);
+}
+
 const MAX_FRAME_W = 1280;
 const MAX_FRAME_H = 720;
 const MAX_WIN_W = 1920; // blit map scratch (largest expected window)
@@ -339,90 +333,89 @@ var g_frame_len: usize = 0;
 var g_frame_gen: u32 = 0; // bumped by the callback (release)
 var g_frame_seen: u32 = 0; // consumed by the main loop
 var g_vf_logged: bool = false; // one-shot log of the camera format
-// The callback writes g_frame under this lock; the main loop snapshots it so
-// inference/render read a stable frame (the callback keeps writing at 24fps).
 var g_frame_lock: std.atomic.Mutex = .unlocked;
 var g_snap: [MAX_FRAME_W * MAX_FRAME_H * 3]u8 = undefined;
 
-//MARK: - async detection (main loop <-> detect worker)
-// The detector takes ~1.8s, so running it on the main loop stalls rendering.
-// The main loop hands a snapshot+query to one worker thread and keeps rendering
-// at the camera rate; the worker publishes boxes when done. Only one job is in
-// flight, so g_det_frame stays valid as the *anchor* frame while it runs (the
-// tracker extracts its templates from it).
+const TRACK_FRAME_W: usize = MAX_FRAME_W;
+const TRACK_FRAME_H: usize = MAX_FRAME_H;
+const TRACK_FRAME_BYTES = TRACK_FRAME_W * TRACK_FRAME_H * 3;
+const TRACK_HISTORY_CAP: usize = 300;
+const TrackFrameMeta = struct {
+    valid: bool = false,
+    gen: u32 = 0,
+    time_ns: u64 = 0,
+    w: usize = 0,
+    h: usize = 0,
+    len: usize = 0,
+};
+var g_track_history_meta: [TRACK_HISTORY_CAP]TrackFrameMeta = @splat(.{});
+var g_track_history_data: []u8 = &.{};
+var g_track_history_stride: usize = 0;
+var g_track_history_disabled = false;
+var g_track_input: [TRACK_FRAME_BYTES]u8 = undefined;
+var g_track_anchor: [TRACK_FRAME_BYTES]u8 = undefined;
+
+//FIXME: - async (main loop <-> detect worker) since takes ~1.8s per detect it hands to worker thread and keeps rendering at camera rate worker publishes when done
 var g_det_mutex: std.atomic.Mutex = .unlocked;
-var g_det_req: u32 = 0; // bumped by the main loop on submit
-var g_det_result: u32 = 0; // bumped by the worker on a finished detect
+var g_det_req: u32 = 0;
+var g_det_result: u32 = 0;
 var g_det_busy: bool = false;
-var g_det_submit_gen: u32 = 0; // g_frame_gen when the in-flight job's anchor was captured
-var g_det_submit_time_ns: u64 = 0; // global time of that anchor frame
-var g_det_frame_idx: u32 = 0; // source (anchor) frame index of the boxes now shown
-var g_det_time_s: f32 = 0; // global time (s since start) of that source frame
-var g_frame_time_ns: u64 = 0; // global time of the latest camera frame
-var g_t0_ns: u64 = 0; // app start time
-var g_detect_ms: u64 = 0; // min interval between detections (0 = as fast as possible)
+var g_det_submit_gen: u32 = 0;
+var g_det_submit_query_gen: u32 = 0;
+var g_det_done_query_gen: u32 = 0;
+var g_det_submit_time_ns: u64 = 0;
+var g_det_frame_idx: u32 = 0;
+var g_det_time_s: f32 = 0;
+var g_det_done_ns = std.atomic.Value(u64).init(0);
+var g_frame_time_ns: u64 = 0;
+var g_t0_ns: u64 = 0;
+var g_detect_ms: u64 = 0;
 var g_last_det_ns: u64 = 0;
 
-//MARK: - NanoTrack V3 trackers (one per detected box)
+//FIXME: - NanoTrack V3 trackers as an aux for the Falcon Perception 0.5 fps detector... keeps boxes looking smooth as butter
 const MAX_VT = 24;
 const VTrack = struct {
     st: e.vis.State = .{},
     active: bool = false,
-    t_s: f32 = 0, // global time of the detection this box came from
-    conf: f32 = 0, // latest tracker confidence
+    has_result: bool = false,
+    t_s: f32 = 0,
+    conf: f32 = 0,
     cx: f32 = 0,
     cy: f32 = 0,
     w: f32 = 0,
     h: f32 = 0,
+    vx: f32 = 0,
+    vy: f32 = 0,
+    last_ns: u64 = 0,
+    catchup: bool = false,
+    query_generation: u32 = 0,
 };
 var g_vt: ?*e.vis.Tracker = null;
-// A small pool of tracker instances (each owns its own activation buffers) so the
-// per-frame tracking can run across cores; they share the read-only weights.
+
+//FIXME pool of trackers to allow parallel across multiple cores
 const VT_POOL = 6;
 var g_vt_pool: [VT_POOL]?*e.vis.Tracker = @splat(null);
 var g_vtracks: [MAX_VT]VTrack = @splat(VTrack{});
 var g_n_vt: usize = 0;
-var g_batch_on = false; // batch the search backbone (neutral here); CYCLOPS_BATCH=1 enables
-// Boxes actually painted this frame (confident + NMS'd + capped to the detection
-// count); the HUD count reads this so it matches what is on screen.
+var g_batch_on = false; //FIXME batch the search backbone (false here) but CYCLOPS_BATCH=1 enables
 var g_vis: [MAX_VT]usize = @splat(0);
 var g_n_vis: usize = 0;
 
-// (g_both: see the debug flag declared with the render helpers.)
-var g_det_serial: u32 = 0; // increments per detector batch; tracks must re-confirm
+var g_det_serial: u32 = 0;
 var g_det_frame: [MAX_FRAME_W * MAX_FRAME_H * 3]u8 = undefined;
 var g_det_w: usize = 0;
 var g_det_h: usize = 0;
 var g_det_qz: [65]u8 = undefined;
-var g_det_qz_done: [65]u8 = @splat(0); // query the finished detection actually ran with
-var g_refresh_spin: usize = 0; // braille spinner phase while refreshing
+var g_det_qz_done: [65]u8 = @splat(0);
+var g_refresh_spin: usize = 0;
 var g_det_n: isize = -1;
-// Alert latch: fire one NOTICE per appearance, not once per ~2.7s detection.
-// Re-armed when the object is absent (a detection returns 0) or on a new query.
+
 var g_alert_armed = true;
 var g_det_out: [64]e.Box = undefined;
 
-// The engine's worker pool is a process-wide singleton that assumes a single
-// dispatcher, so the detector (worker thread) and the LFM parse (main thread)
-// must not call into it at the same time.
-var g_engine_lock: std.atomic.Mutex = .unlocked;
+var g_engine_lock: std.atomic.Mutex = .unlocked; //FIXME Lock between Falcon thread and LFM parse thread
 
 //MARK: - box tracker (per-frame NCC patch match, main thread)
-// A detection is ~1.8s of work, so the boxes it returns are stale by the time
-// they arrive. Between detections a cheap per-frame tracker keeps each box glued
-// to its object: predict the box centre with its velocity, search a small window
-// in a grayscale frame for the best *normalised cross-correlation* (NCC) of the
-// box's image patch, refine the peak to sub-pixel, EMA-smooth. NCC (not SAD) is
-// invariant to the feed's brightness/contrast swings, which is what made the old
-// SAD tracker drift off-object. A track below CONF_MIN is not painted at all and
-// is dropped after MISS_MAX unpainted frames.
-//
-// Resolution vs patch size: a *small* patch at *high* resolution keeps the local
-// edges/corners that discriminate the object, whereas a big patch at low
-// resolution averages them away. We therefore run at full source resolution by
-// default with a small patch, and it stays cheap because NCC cost grows with the
-// tracker-side patch x window area (a smaller patch is cheaper). CYCLOPS_TRK_SCALE
-// (>1) trades accuracy for a cheaper grayscale pass.
 var g_trk_scale: usize = 1; // 1 = full res; 2/4 = 1/2, 1/4 res
 const TRK_MAX = 64;
 const TRK_PATCH_MAX = 48; // max patch edge, in tracker px (use most of the box)
@@ -430,7 +423,8 @@ const TRK_MIN_SRC: usize = 24; // min patch edge, in *source* px (below this too
 const TRK_R_SRC: usize = 10; // per-frame search radius, in source px (~ the px/frame a car moves)
 const TRK_R_ACQ_SRC: usize = 320; // NEW-track acquire radius, in source px (near-global)
 const TRK_ACQ_STEP: isize = 12; // coarse-acquire step (px); a fine pass follows
-const CONF_MIN: f32 = 0.5; // tracker confidence below which a box is not painted
+const TRACK_CONF_MIN: f32 = 0.9; // suppress uncertain tracks in association, updates, and rendering
+const DASH: usize = 4; // dashed detection-box pattern: 4 px drawn, 4 px skipped per edge
 const NMS_IOU: f32 = 0.5; // tracked boxes overlapping more than this are duplicates
 const MISS_MAX = 10; // frames an unconfident track coasts before it is dropped
 const VEL_EMA: f32 = 0.45; // velocity smoothing
@@ -460,25 +454,20 @@ const Track = struct {
 var g_tracks: [TRK_MAX]Track = @splat(Track{});
 var g_n_tracks: usize = 0; // main thread owns this
 var g_patch: [TRK_MAX * TRK_PATCH_MAX * TRK_PATCH_MAX]u8 = undefined;
-// Grayscale frame at tracker resolution. Sized for TRK_SCALE=1 (the largest), so
-// any CYCLOPS_TRK_SCALE divider also fits.
 var g_gray: [MAX_FRAME_W * MAX_FRAME_H]u8 = undefined;
 
-// Test hook: with CYCLOPS_DUMP=<N> set, every Nth rendered frame is written to
-// /data/qnxgui/shot_NNNNN.ppm so the on-screen boxes/tracking can be verified.
+//TODO Test hook: CYCLOPS_DUMP=<N> writes every Nth live render frame (tracks + the last Falcon boxes as a reference)
 var g_dump_every: usize = 0;
 var g_dump_i: usize = 0;
 var g_dump_seq: usize = 0;
 var g_dumpbuf: [1920 * 1080 * 3]u8 = undefined;
 
-// With CYCLOPS_DUMP_SRC=N, every Nth detection writes the exact anchor frame the
-// detector ran on to /data/qnxgui/anchor_NNNNN.ppm and logs its boxes, so the
-// Python reference can be replayed on the identical frames for comparison.
+//TODO diagnostic with CYCLOPS_DUMP_SRC=N, every Nth detection saves the exact Falcon input as anchor_NNNNN.ppm and that same frame with Falcon boxes as detected_NNNNN.ppm.
 var g_dump_src_every: usize = 0;
 var g_dump_src_seq: usize = 0;
+var g_dump_anchor_buf: [MAX_FRAME_W * MAX_FRAME_H * 3]u8 = undefined;
 
-// With CYCLOPS_PROFILE=1, log FPS + tracker ms + mean confidence to slog every
-// ~2s (to verify the frame budget and tune resolution/patch size live).
+//TODO Diagnostic with CYCLOPS_PROFILE=1, log FPS + tracker ms + mean confidence to slog every ~2s (to verify the frame budget and tune resolution/patch size live).
 var g_profile = false;
 var g_prof_frames: u64 = 0;
 var g_prof_track_ns: u64 = 0;
@@ -487,28 +476,35 @@ var g_prof_conf_sum: f64 = 0;
 var g_prof_tracks: u64 = 0;
 var g_prof_last_ns: u64 = 0;
 
-// With CYCLOPS_RAW=1, draw the detector's own (stale) boxes instead of the
-// per-frame tracked ones — a debug aid to compare the two.
-var g_raw = false;
-
-// With CYCLOPS_BOTH=1, also overlay the raw detector boxes in green on top of the
-// tracked (magenta) ones, so a mis-tracked box is visible as a colour divergence.
-var g_both = false;
-
-// With CYCLOPS_TMPL_REFRESH=0, disable the slow EMA template self-refresh. On by
-// default: it lets the patch follow gradual scale/appearance change between
-// detections; a drift it might introduce is corrected by the per-cycle detector
-// refresh + gate (a drifted track fails to match and is dropped).
 var g_tmpl_refresh = true;
 
-//MARK: - drawing
+const InstructionResult = struct {
+    generation: u32 = 0,
+    action: Action = .highlight,
+    query: [65]u8 = @splat(0),
+    query_len: usize = 0,
+    message: [160]u8 = @splat(0),
+    message_len: usize = 0,
+};
+
+const InstructionJob = struct {
+    generation: u32 = 0,
+    text: [96]u8 = @splat(0),
+    len: usize = 0,
+};
+
+var g_instruction_mutex: std.atomic.Mutex = .unlocked;
+var g_instruction_req: u32 = 0;
+var g_instruction_job: InstructionJob = .{};
+var g_instruction_result: InstructionResult = .{};
+var g_instruction_result_ready = false;
 
 fn putPixel(buf: [*]u8, stride: usize, w: usize, h: usize, x: usize, y: usize, r: u8, g: u8, b: u8) void {
     if (x >= w or y >= h) return;
     const o = y * stride + x * 4;
-    buf[o] = r;
+    buf[o] = b;
     buf[o + 1] = g;
-    buf[o + 2] = b;
+    buf[o + 2] = r;
     buf[o + 3] = 255;
 }
 
@@ -544,8 +540,7 @@ fn drawText(buf: [*]u8, stride: usize, w: usize, h: usize, x0: usize, y0: usize,
     }
 }
 
-/// Window dimensions. The window is managed by the WM and (with `Frame=Y`)
-/// fullscreened; a `SCREEN_PROPERTY_SIZE` event updates these and recreates buffers.
+//MARK Window dimensions ... `SCREEN_PROPERTY_SIZE` event updates these and recreates buffers.
 var g_win_w: usize = 640;
 var g_win_h: usize = 360;
 
@@ -559,12 +554,11 @@ fn windowSize() Dims {
     return .{ .w = g_win_w, .h = g_win_h };
 }
 
-/// Draw a box (normalised coords) inside the letterboxed video rect (ox, oy, vw, vh).
+//TODO Utility function to Draw a box with normalised coords inside letterboxed video rect (ox, oy, vw, vh).
 fn drawBox(buf: [*]u8, stride: usize, w: usize, h: usize, ox: usize, oy: usize, vw: usize, vh: usize, bx: e.Box) void {
-    drawBoxCol(buf, stride, w, h, ox, oy, vw, vh, bx, 255, 0, 255);
+    drawBoxCol(buf, stride, w, h, ox, oy, vw, vh, bx, 255, 0, 255, 0);
 }
 
-/// Intersection-over-union of two normalised centre boxes (x,y = centre).
 fn boxIou(a: e.Box, b: e.Box) f32 {
     const ax0 = a.x - a.w * 0.5;
     const ax1 = a.x + a.w * 0.5;
@@ -581,8 +575,9 @@ fn boxIou(a: e.Box, b: e.Box) f32 {
     return if (uni > 0) inter / uni else 0;
 }
 
-/// Same as drawBox but with an explicit colour (used to overlay raw detector boxes).
-fn drawBoxCol(buf: [*]u8, stride: usize, w: usize, h: usize, ox: usize, oy: usize, vw: usize, vh: usize, bx: e.Box, cr: u8, cg: u8, cb: u8) void {
+/// Draw a box outline in the letterboxed video rect. `dash == 0` is solid;
+/// otherwise `dash` pixels are drawn then `dash` skipped along each edge.
+fn drawBoxCol(buf: [*]u8, stride: usize, w: usize, h: usize, ox: usize, oy: usize, vw: usize, vh: usize, bx: e.Box, cr: u8, cg: u8, cb: u8, dash: usize) void {
     const vwf: f32 = @floatFromInt(vw);
     const vhf: f32 = @floatFromInt(vh);
     const left: f32 = @as(f32, @floatFromInt(ox)) + (bx.x - bx.w / 2.0) * vwf;
@@ -597,18 +592,20 @@ fn drawBoxCol(buf: [*]u8, stride: usize, w: usize, h: usize, ox: usize, oy: usiz
     const y1: usize = @intFromFloat(std.math.clamp(bot, 0, hf - 1));
     var x = x0;
     while (x <= x1) : (x += 1) {
-        putPixel(buf, stride, w, h, x, y0, cr, cg, cb);
-        putPixel(buf, stride, w, h, x, y1, cr, cg, cb);
+        if (dash == 0 or ((x - x0) / dash) % 2 == 0) {
+            putPixel(buf, stride, w, h, x, y0, cr, cg, cb);
+            putPixel(buf, stride, w, h, x, y1, cr, cg, cb);
+        }
     }
     var y = y0;
     while (y <= y1) : (y += 1) {
-        putPixel(buf, stride, w, h, x0, y, cr, cg, cb);
-        putPixel(buf, stride, w, h, x1, y, cr, cg, cb);
+        if (dash == 0 or ((y - y0) / dash) % 2 == 0) {
+            putPixel(buf, stride, w, h, x0, y, cr, cg, cb);
+            putPixel(buf, stride, w, h, x1, y, cr, cg, cb);
+        }
     }
 }
 
-/// Draw a small tag ("<highlight> <pct>%") at the top-left corner of a box, on a
-/// dark strip for legibility, clipped to the window. Returns nothing.
 fn drawTag(buf: [*]u8, stride: usize, w: usize, h: usize, bx: e.Box, ox: usize, oy: usize, vw: usize, vh: usize, text: []const u8, cr: u8, cg: u8, cb: u8) void {
     if (text.len == 0) return;
     const vwf: f32 = @floatFromInt(vw);
@@ -628,8 +625,6 @@ fn drawTag(buf: [*]u8, stride: usize, w: usize, h: usize, bx: e.Box, ox: usize, 
 
 fn drawHud(buf: [*]u8, stride: usize, w: usize, h: usize, query: []const u8, input: []const u8, action: Action, refreshing: bool) void {
     if (h < 56) return;
-    // top status bar: action + active query + how long ago the shown boxes were
-    // detected + how many there are (the age rolls forward every frame).
     fillRect(buf, stride, w, h, 0, 0, w, 22, 0, 0, 0);
     var top: [220]u8 = undefined;
     const verb = switch (action) {
@@ -639,25 +634,26 @@ fn drawHud(buf: [*]u8, stride: usize, w: usize, h: usize, query: []const u8, inp
     };
     const nbox: usize = if (g_n_vis > 0) g_n_vis else (if (g_n_vt == 0 and g_det_n > 0) @as(usize, @intCast(g_det_n)) else 0);
     const line = if (nbox > 0) blk: {
-        const now_s = @as(f32, @floatFromInt(nowNs() -% g_t0_ns)) / 1e9;
-        const age = @max(0.0, now_s - g_det_time_s);
+        const age = detectionAgeSeconds();
         break :blk std.fmt.bufPrint(&top, "{s}: {s}   |   {d:.0}s ago  ({d} boxes)", .{ verb, query, age, nbox }) catch "";
     } else std.fmt.bufPrint(&top, "{s}: {s}", .{ verb, query }) catch "";
     drawText(buf, stride, w, h, 4, 5, line, 2, 120, 240, 120);
 
-    // input line (above the footer)
+    //TODO input line just above the footer and replace with an actual component
     const in_top = h - 48;
     fillRect(buf, stride, w, h, 0, in_top, w, in_top + 24, 0, 0, 0);
     drawText(buf, stride, w, h, 4, in_top + 5, "> ", 2, 255, 220, 80);
     drawText(buf, stride, w, h, 36, in_top + 5, input, 2, 240, 240, 240);
 
-    // footer: shortcut hints (like xman's footer)
+    //TODO footer: shortcut hints (like xman's footer but maybe we can replace with the HTML)
     const ft_top = h - 24;
     fillRect(buf, stride, w, h, 0, ft_top, w, h, 0x08, 0x08, 0x0c);
-    drawText(buf, stride, w, h, 4, ft_top + 5, "Enter [run detection]   Ctrl+C [clear input]   Ctrl+Q or Esc [quit]", 2, 150, 150, 170);
+    const det_state = if (g_show_detection) "ON" else "OFF";
+    var footer: [128]u8 = undefined;
+    const footer_text = std.fmt.bufPrint(&footer, "Enter run | Ctrl+D detections {s} | Ctrl+C clear | Ctrl+Q/Esc quit", .{det_state}) catch "";
+    drawText(buf, stride, w, h, 4, ft_top + 7, footer_text, 1, 150, 150, 170);
 
-    // modal "Refreshing" spinner: shown from submitting a new query until its
-    // first detection lands. The braille phase advances once per frame.
+    //TODO modal "Refreshing" spinner but maybe we can replace this with an actual component
     if (refreshing) {
         const mw: usize = 260;
         const mh: usize = 48;
@@ -674,9 +670,8 @@ fn drawHud(buf: [*]u8, stride: usize, w: usize, h: usize, query: []const u8, inp
     }
 }
 
-//MARK: - render (main thread)
+//MARK: - render (main thread) with some diagnostic dumps
 
-/// Write the composed RGBA Screen buffer (frame + boxes + HUD) out as a PPM.
 fn dumpPPM(path: [*:0]const u8, rgb: []const u8, w: usize, h: usize) void {
     const fd = std.posix.openatZ(std.posix.AT.FDCWD, path, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true }, 0o644) catch return;
     defer _ = std.c.close(fd);
@@ -685,6 +680,43 @@ fn dumpPPM(path: [*:0]const u8, rgb: []const u8, w: usize, h: usize) void {
     _ = std.c.write(fd, hh.ptr, hh.len);
     const n = w * h * 3;
     _ = std.c.write(fd, rgb.ptr, @min(n, rgb.len));
+}
+
+fn setRgbPixel(rgb: []u8, w: usize, x: usize, y: usize) void {
+    const i = (y * w + x) * 3;
+    rgb[i] = 0;
+    rgb[i + 1] = 255;
+    rgb[i + 2] = 0;
+}
+
+fn drawBoxOnRgb(rgb: []u8, w: usize, h: usize, box: e.Box) void {
+    if (w == 0 or h == 0 or box.w <= 0 or box.h <= 0 or
+        !std.math.isFinite(box.x) or !std.math.isFinite(box.y) or
+        !std.math.isFinite(box.w) or !std.math.isFinite(box.h)) return;
+    const wf: f32 = @floatFromInt(w - 1);
+    const hf: f32 = @floatFromInt(h - 1);
+    const x0: usize = @intFromFloat(std.math.clamp((box.x - box.w / 2) * @as(f32, @floatFromInt(w)), 0, wf));
+    const y0: usize = @intFromFloat(std.math.clamp((box.y - box.h / 2) * @as(f32, @floatFromInt(h)), 0, hf));
+    const x1: usize = @intFromFloat(std.math.clamp((box.x + box.w / 2) * @as(f32, @floatFromInt(w)), 0, wf));
+    const y1: usize = @intFromFloat(std.math.clamp((box.y + box.h / 2) * @as(f32, @floatFromInt(h)), 0, hf));
+    var x = x0;
+    while (x <= x1) : (x += 1) {
+        setRgbPixel(rgb, w, x, y0);
+        setRgbPixel(rgb, w, x, y1);
+    }
+    var y = y0;
+    while (y <= y1) : (y += 1) {
+        setRgbPixel(rgb, w, x0, y);
+        setRgbPixel(rgb, w, x1, y);
+    }
+}
+
+fn dumpPPMWithBoxes(path: [*:0]const u8, rgb: []const u8, w: usize, h: usize, boxes: []const e.Box) void {
+    const n = w * h * 3;
+    if (n > g_dump_anchor_buf.len or rgb.len < n) return;
+    @memcpy(g_dump_anchor_buf[0..n], rgb[0..n]);
+    for (boxes) |box| drawBoxOnRgb(g_dump_anchor_buf[0..n], w, h, box);
+    dumpPPM(path, g_dump_anchor_buf[0..n], w, h);
 }
 
 fn maybeDumpFrame(dst: [*]const u8, stride: usize, w: usize, h: usize) void {
@@ -718,96 +750,324 @@ fn maybeDumpFrame(dst: [*]const u8, stride: usize, w: usize, h: usize) void {
     _ = std.c.write(fd, (g_dumpbuf[0..]).ptr, o);
 }
 
-//MARK: - NanoTrack V3 tracker glue (main thread)
+//MARK: - NanoTrack V3 tracker always runs on the main thread and its nano so it doesnt matter lol
 
-/// Free every tracker's template buffer.
 fn clearTrackers() void {
     var i: usize = 0;
     while (i < g_n_vt) : (i += 1) {
         if (g_vtracks[i].st.zf.len > 0) std.heap.c_allocator.free(g_vtracks[i].st.zf);
         g_vtracks[i].st.zf = &.{};
     }
-    g_n_vt = 0;
+    g_n_vt = 0; //TODO Free every tracker's template buffer.
 }
 
-/// (Re)initialise one NanoTrack tracker per detected box from the anchor frame.
-fn reinitTrackers(img: []const u8, W: usize, H: usize, boxes: []const e.Box, t_s: f32) void {
-    const vt = g_vt orelse return;
-    clearTrackers();
+const TrackImage = struct { w: usize, h: usize, len: usize };
+const TrackFrame = struct { bytes: []const u8, w: usize, h: usize, time_ns: u64 };
+
+fn resizeTrackRGB(dst: []u8, rgb: []const u8, w: usize, h: usize) TrackImage {
+    if (w == 0 or h == 0) return .{ .w = 0, .h = 0, .len = 0 };
+    const wf: f32 = @floatFromInt(w);
+    const hf: f32 = @floatFromInt(h);
+    const sx = @as(f32, @floatFromInt(TRACK_FRAME_W)) / wf;
+    const sy = @as(f32, @floatFromInt(TRACK_FRAME_H)) / hf;
+    const scale = @min(1.0, @min(sx, sy));
+    const tw = @max(1, @as(usize, @intFromFloat(@floor(wf * scale + 0.5))));
+    const th = @max(1, @as(usize, @intFromFloat(@floor(hf * scale + 0.5))));
+    const len = tw * th * 3;
+    if (tw == w and th == h) {
+        @memcpy(dst[0..len], rgb[0..len]);
+        return .{ .w = tw, .h = th, .len = len };
+    }
+
+    var oy: usize = 0;
+    while (oy < th) : (oy += 1) {
+        const y0 = oy * h / th;
+        const y1 = @max(y0 + 1, (oy + 1) * h / th);
+        var ox: usize = 0;
+        while (ox < tw) : (ox += 1) {
+            const x0 = ox * w / tw;
+            const x1 = @max(x0 + 1, (ox + 1) * w / tw);
+            var sum = [3]usize{ 0, 0, 0 };
+            var n: usize = 0;
+            var sy0 = y0;
+            while (sy0 < y1) : (sy0 += 1) {
+                var sx0 = x0;
+                while (sx0 < x1) : (sx0 += 1) {
+                    const p = (sy0 * w + sx0) * 3;
+                    sum[0] += rgb[p];
+                    sum[1] += rgb[p + 1];
+                    sum[2] += rgb[p + 2];
+                    n += 1;
+                }
+            }
+            const d = (oy * tw + ox) * 3;
+            dst[d] = @intCast(sum[0] / n);
+            dst[d + 1] = @intCast(sum[1] / n);
+            dst[d + 2] = @intCast(sum[2] / n);
+        }
+    }
+    return .{ .w = tw, .h = th, .len = len };
+}
+
+fn storeTrackHistory(gen: u32, time_ns: u64, image: []const u8, w: usize, h: usize) void {
+    if (g_track_history_disabled) return;
+    const len = w * h * 3;
+    if (w == 0 or h == 0 or w > TRACK_FRAME_W or h > TRACK_FRAME_H or len > TRACK_FRAME_BYTES or image.len < len) return;
+    if (g_track_history_stride != 0 and g_track_history_stride != len) {
+        std.heap.c_allocator.free(g_track_history_data);
+        g_track_history_data = &.{};
+        g_track_history_stride = 0;
+        @memset(&g_track_history_meta, .{});
+    }
+    if (g_track_history_data.len == 0) {
+        g_track_history_data = std.heap.c_allocator.alloc(u8, TRACK_HISTORY_CAP * len) catch {
+            g_track_history_disabled = true;
+            g_app.log.log(slog.Severity.warning, "cyclops: tracker frame history allocation failed; stale-anchor catch-up disabled", .{});
+            return;
+        };
+        g_track_history_stride = len;
+        @memset(&g_track_history_meta, .{});
+    }
+    const slot: usize = @as(usize, @intCast(gen)) % TRACK_HISTORY_CAP;
+    const dst = g_track_history_data[slot * g_track_history_stride ..][0..len];
+    @memcpy(dst, image[0..len]);
+    g_track_history_meta[slot] = .{ .valid = true, .gen = gen, .time_ns = time_ns, .w = w, .h = h, .len = len };
+}
+
+fn trackHistoryFrame(gen: u32) ?TrackFrame {
+    if (g_track_history_data.len == 0) return null;
+    const slot: usize = @as(usize, @intCast(gen)) % TRACK_HISTORY_CAP;
+    const meta = g_track_history_meta[slot];
+    if (!meta.valid or meta.gen != gen or meta.len == 0) return null;
+    const bytes = g_track_history_data[slot * g_track_history_stride ..][0..meta.len];
+    return .{ .bytes = bytes, .w = meta.w, .h = meta.h, .time_ns = meta.time_ns };
+}
+
+fn seedNanoTrack(vt: *e.vis.Tracker, anchor_img: []const u8, W: usize, H: usize, b: e.Box, t_s: f32, query_generation: u32, color_vehicle: bool) ?VTrack {
     const wf: f32 = @floatFromInt(W);
     const hf: f32 = @floatFromInt(H);
+    const seed = if (color_vehicle)
+        track_geometry.paddedVehicleSeed(.{ .x = b.x, .y = b.y, .w = b.w, .h = b.h })
+    else
+        track_geometry.CenterBox{ .x = b.x, .y = b.y, .w = b.w, .h = b.h };
+    const bw = seed.w * wf;
+    const bh = seed.h * hf;
+    if (bw < 8 or bh < 8) return null;
+    const px = seed.x * wf - bw / 2;
+    const py = seed.y * hf - bh / 2;
+    const st = e.vis.initTemplate(vt, anchor_img, W, H, px, py, bw, bh, std.heap.c_allocator) catch return null;
+    return .{
+        .st = st,
+        .active = true,
+        .t_s = t_s,
+        .conf = 0,
+        .cx = seed.x,
+        .cy = seed.y,
+        .w = seed.w,
+        .h = seed.h,
+        .catchup = color_vehicle,
+        .query_generation = query_generation,
+    };
+}
+
+//FIXME Matched NanoTrack states stay at current positions instead of snapping back to the old detector frame
+fn reinitTrackers(anchor_img: []const u8, W: usize, H: usize, boxes: []const e.Box, t_s: f32, query_generation: u32, query: []const u8) void {
+    const vt = g_vt orelse return;
+    const wf: f32 = @floatFromInt(W);
+    const hf: f32 = @floatFromInt(H);
+    const now = nowNs();
+    const now_s = if (now > g_t0_ns) @as(f32, @floatFromInt(now - g_t0_ns)) / 1e9 else t_s;
+    const latency_s = @max(0.0, now_s - t_s);
+    const old_n = g_n_vt;
+    var used: [MAX_VT]bool = @splat(false);
+    var replaced: [MAX_VT]bool = @splat(false);
+    var next: [MAX_VT]VTrack = @splat(VTrack{});
+    var next_n: usize = 0;
+
     for (boxes) |b| {
-        if (g_n_vt >= MAX_VT) break;
+        if (next_n >= MAX_VT) break;
+        if (!track_geometry.validNormalizedBox(.{ .x = b.x, .y = b.y, .w = b.w, .h = b.h })) continue;
         const bw = b.w * wf;
         const bh = b.h * hf;
         if (bw < 8 or bh < 8) continue;
-        const px = b.x * wf - bw / 2;
-        const py = b.y * hf - bh / 2;
-        const st = e.vis.initTemplate(vt, img, W, H, px, py, bw, bh, std.heap.c_allocator) catch continue;
-        g_vtracks[g_n_vt] = .{ .st = st, .active = true, .t_s = t_s, .conf = 0, .cx = b.x, .cy = b.y, .w = b.w, .h = b.h };
-        g_n_vt += 1;
+        const diag = @sqrt(b.w * b.w + b.h * b.h);
+        const gate = std.math.clamp(0.7 * diag + 0.035 * @min(latency_s, 3.0), 0.07, 0.22);
+        var best_idx: ?usize = null;
+        var best_dist = gate;
+        for (g_vtracks[0..old_n], 0..) |old, oi| {
+            if (used[oi] or !old.active or old.conf < TRACK_CONF_MIN) continue;
+            const dx = (old.cx - old.vx * latency_s) - b.x;
+            const dy = (old.cy - old.vy * latency_s) - b.y;
+            const dist = @sqrt(dx * dx + dy * dy);
+            if (dist < best_dist) {
+                best_idx = oi;
+                best_dist = dist;
+            }
+        }
+        if (best_idx) |oi| {
+            used[oi] = true;
+            if (track_geometry.isColorQualifiedVehicleQuery(query) and g_vtracks[oi].query_generation != query_generation) {
+                if (seedNanoTrack(vt, anchor_img, W, H, b, t_s, query_generation, true)) |seeded| {
+                    replaced[oi] = true;
+                    next[next_n] = seeded;
+                    next[next_n].vx = g_vtracks[oi].vx;
+                    next[next_n].vy = g_vtracks[oi].vy;
+                    next_n += 1;
+                    continue;
+                }
+            }
+            next[next_n] = g_vtracks[oi];
+            next[next_n].t_s = t_s;
+            next[next_n].catchup = false;
+            next[next_n].query_generation = query_generation;
+            next_n += 1;
+            continue;
+        }
+
+        if (seedNanoTrack(vt, anchor_img, W, H, b, t_s, query_generation, track_geometry.isColorQualifiedVehicleQuery(query))) |seeded| {
+            next[next_n] = seeded;
+            next_n += 1;
+        }
     }
+
+    for (g_vtracks[0..old_n], 0..) |old, oi| {
+        if ((!used[oi] or replaced[oi]) and old.st.zf.len > 0) std.heap.c_allocator.free(old.st.zf);
+    }
+    g_vtracks = next;
+    g_n_vt = next_n;
 }
 
-/// Track a contiguous slice of the active trackers on one pool instance.
-fn trackRange(pi: usize, lo: usize, hi: usize, img: []const u8, W: usize, H: usize) void {
-    const vt = g_vt_pool[pi] orelse return;
+fn updateVTrack(vt: *VTrack, r: e.vis.TrackResult, W: usize, H: usize, now: u64) void {
+    if (!std.math.isFinite(r.x) or !std.math.isFinite(r.y) or !std.math.isFinite(r.w) or !std.math.isFinite(r.h) or !std.math.isFinite(r.score) or r.w < 8 or r.h < 8 or r.w > @as(f32, @floatFromInt(W)) * 1.2 or r.h > @as(f32, @floatFromInt(H)) * 1.2) {
+        vt.conf = 0;
+        vt.has_result = false;
+        vt.last_ns = 0;
+        return;
+    }
     const wf: f32 = @floatFromInt(W);
     const hf: f32 = @floatFromInt(H);
-    var i = lo;
-    while (i < hi) : (i += 1) {
+    const nx = (r.x + r.w / 2) / wf;
+    const ny = (r.y + r.h / 2) / hf;
+    if (r.score < TRACK_CONF_MIN) {
+        vt.conf = r.score;
+        vt.has_result = true;
+        vt.cx = nx;
+        vt.cy = ny;
+        vt.w = r.w / wf;
+        vt.h = r.h / hf;
+        vt.last_ns = 0;
+        return;
+    }
+    if (vt.last_ns != 0 and now > vt.last_ns) {
+        const dt = @as(f32, @floatFromInt(now - vt.last_ns)) / 1e9;
+        if (dt > 0) {
+            const svx = std.math.clamp((nx - vt.cx) / dt, -2.0, 2.0);
+            const svy = std.math.clamp((ny - vt.cy) / dt, -2.0, 2.0);
+            vt.vx = 0.65 * vt.vx + 0.35 * svx;
+            vt.vy = 0.65 * vt.vy + 0.35 * svy;
+        }
+    }
+    vt.conf = r.score;
+    vt.has_result = true;
+    vt.cx = nx;
+    vt.cy = ny;
+    vt.w = r.w / wf;
+    vt.h = r.h / hf;
+    vt.last_ns = now;
+}
+
+fn acceptTrackResult(vt: *VTrack, r: e.vis.TrackResult, W: usize, H: usize, now: u64) void {
+    updateVTrack(vt, r, W, H, now);
+}
+
+//TODO Track a contiguous slice of the active trackers on one pool instance.
+fn trackRange(pi: usize, ids: []const usize, lo: usize, hi: usize, img: []const u8, W: usize, H: usize, now: u64) void {
+    const vt = g_vt_pool[pi] orelse return;
+    var p = lo;
+    while (p < hi) : (p += 1) {
+        const i = ids[p];
         const r = e.vis.track(vt, &g_vtracks[i].st, img, W, H);
-        g_vtracks[i].conf = r.score;
-        g_vtracks[i].cx = (r.x + r.w / 2) / wf;
-        g_vtracks[i].cy = (r.y + r.h / 2) / hf;
-        g_vtracks[i].w = r.w / wf;
-        g_vtracks[i].h = r.h / hf;
+        acceptTrackResult(&g_vtracks[i], r, W, H, now);
     }
 }
 
-/// Run every active tracker on the current frame. Boxes are split across the
-/// tracker pool (one thread each) and joined before returning, so all boxes
-/// reflect the same frame. With CYCLOPS_BATCH=1 the search backbone is run once
-/// for all boxes instead (single-threaded; numerically identical).
-fn trackStep(img: []const u8, W: usize, H: usize) void {
-    if (g_n_vt == 0) return;
+//TODO Run every active tracker on the current frame. Boxes are split across the tracker pool (one thread each) and joined before returning
+fn trackStep(img: []const u8, W: usize, H: usize, now: u64) void {
+    var ids: [MAX_VT]usize = undefined;
+    var n: usize = 0;
+    for (g_vtracks[0..g_n_vt], 0..) |track, i| {
+        if (!track.active) continue;
+        ids[n] = i;
+        n += 1;
+    }
+    if (n == 0) return;
     if (g_batch_on) {
         const vt = g_vt_pool[0] orelse return;
         var states: [MAX_VT]e.vis.State = undefined;
         var results: [MAX_VT]e.vis.TrackResult = undefined;
-        const n = g_n_vt;
-        for (0..n) |i| states[i] = g_vtracks[i].st;
-        e.vis.trackBatch(vt, img, W, H, states[0..n], results[0..n]);
-        const wf: f32 = @floatFromInt(W);
-        const hf: f32 = @floatFromInt(H);
-        for (0..n) |i| {
-            const r = results[i];
-            g_vtracks[i].st = states[i];
-            g_vtracks[i].conf = r.score;
-            g_vtracks[i].cx = (r.x + r.w / 2) / wf;
-            g_vtracks[i].cy = (r.y + r.h / 2) / hf;
-            g_vtracks[i].w = r.w / wf;
-            g_vtracks[i].h = r.h / hf;
+        var base: usize = 0;
+        while (base < n) {
+            const count = @min(e.vis.BATCH_MAX, n - base);
+            for (0..count) |j| states[j] = g_vtracks[ids[base + j]].st;
+            e.vis.trackBatch(vt, img, W, H, states[0..count], results[0..count]);
+            for (0..count) |j| {
+                const i = ids[base + j];
+                g_vtracks[i].st = states[j];
+                acceptTrackResult(&g_vtracks[i], results[j], W, H, now);
+            }
+            base += count;
         }
         return;
     }
-    const nthreads = @min(VT_POOL, g_n_vt);
+    const nthreads = @min(VT_POOL, n);
     if (nthreads <= 1) {
-        trackRange(0, 0, g_n_vt, img, W, H);
+        trackRange(0, ids[0..n], 0, n, img, W, H, now);
         return;
     }
     var th: [VT_POOL]?std.Thread = @splat(null);
     var i: usize = 0;
     while (i < nthreads) : (i += 1) {
-        const lo = i * g_n_vt / nthreads;
-        const hi = (i + 1) * g_n_vt / nthreads;
-        th[i] = std.Thread.spawn(.{ .stack_size = 4 * 1024 * 1024 }, trackRange, .{ i, lo, hi, img, W, H }) catch null;
-        if (th[i] == null) trackRange(i, lo, hi, img, W, H);
+        const lo = i * n / nthreads;
+        const hi = (i + 1) * n / nthreads;
+        th[i] = std.Thread.spawn(.{ .stack_size = 4 * 1024 * 1024 }, trackRange, .{ i, ids[0..n], lo, hi, img, W, H, now }) catch null;
+        if (th[i] == null) trackRange(i, ids[0..n], lo, hi, img, W, H, now);
     }
     i = 0;
     while (i < nthreads) : (i += 1) {
         if (th[i]) |t| t.join();
     }
+}
+
+//FIXME Catch up only trackers created from the stale detector anchor
+fn trackCatchupStep(img: []const u8, W: usize, H: usize, now: u64) void {
+    const vt = g_vt_pool[0] orelse return;
+    var i: usize = 0;
+    while (i < g_n_vt) : (i += 1) {
+        if (!g_vtracks[i].catchup) continue;
+        if (!g_vtracks[i].active) continue;
+        const r = e.vis.track(vt, &g_vtracks[i].st, img, W, H);
+        acceptTrackResult(&g_vtracks[i], r, W, H, now);
+    }
+}
+
+fn replayTrackerHistory(anchor_gen: u32, current_gen: u32) void {
+    const delta = current_gen -% anchor_gen;
+    if (delta == 0 or g_track_history_data.len == 0) {
+        for (g_vtracks[0..g_n_vt]) |*track| track.catchup = false;
+        return;
+    }
+    var pending = false;
+    for (g_vtracks[0..g_n_vt]) |track| pending = pending or (track.active and track.catchup);
+    if (!pending) return;
+    const first_offset: u32 = if (delta >= TRACK_HISTORY_CAP) delta - @as(u32, @intCast(TRACK_HISTORY_CAP - 1)) else 1;
+    var offset = first_offset;
+    while (offset <= delta) : (offset += 1) {
+        const wanted_gen = anchor_gen +% offset;
+        if (trackHistoryFrame(wanted_gen)) |frame| {
+            trackCatchupStep(frame.bytes, frame.w, frame.h, frame.time_ns);
+        }
+    }
+    for (g_vtracks[0..g_n_vt]) |*track| track.catchup = false;
 }
 
 fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const u8, action: Action, refreshing: bool) void {
@@ -826,10 +1086,9 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
     const ww = dims.w;
     const wh = dims.h;
 
-    // Fill the whole window (letterbox background).
+    //FIXME Fill the whole window (letterbox background) and the source frame (w x h) into the window, preserving aspect, centred.
     fillRect(dst, stride, ww, wh, 0, 0, ww, wh, 0, 0, 0);
 
-    // Fit the source frame (w x h) into the window, preserving aspect, centred.
     var vw = ww;
     var vh = if (w != 0) ww * h / w else wh;
     if (vh > wh) {
@@ -839,8 +1098,6 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
     const ox = (ww - vw) / 2;
     const oy = (wh - vh) / 2;
 
-    // Scaled blit (nearest neighbour) with precomputed maps so the inner loop is
-    // just pointer arithmetic (per-pixel divisions dominate at fullscreen sizes).
     var sxmap: [MAX_WIN_W]usize = undefined;
     var symap: [MAX_WIN_H]usize = undefined;
     if (vw <= sxmap.len and vh <= symap.len) {
@@ -856,29 +1113,41 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
             while (x < vw) : (x += 1) {
                 const s = srow + sxmap[x];
                 const d = drow + x * 4;
-                dst[d] = rgb[s];
+                // Screen's RGBA8888 path presents the red and blue channels swapped.
+                // Convert only the display buffer; model snapshots stay RGB.
+                dst[d] = rgb[s + 2];
                 dst[d + 1] = rgb[s + 1];
-                dst[d + 2] = rgb[s + 2];
+                dst[d + 2] = rgb[s];
                 dst[d + 3] = 255;
             }
         }
     }
-    // Detector boxes only (no tracker): they stay exactly where the detector put
-    // them until the next detection replaces them. Every box is tagged with the
-    // source frame index + global time of the detection it came from.
+
+    if (g_show_detection and !refreshing) {
+        const age = detectionAgeSeconds();
+        var bi: usize = 0;
+        while (bi < g_det_n) : (bi += 1) {
+            const bx = g_det_out[bi];
+            drawBoxCol(dst, stride, ww, wh, ox, oy, vw, vh, bx, 255, 0, 255, DASH);
+            var tagbuf: [128]u8 = undefined;
+            const tagline = std.fmt.bufPrint(&tagbuf, "DETECTION: {s} | {d:.1}s | conf {d:.2}", .{ query, age, bx.score }) catch "";
+            drawTag(dst, stride, ww, wh, bx, ox, oy, vw, vh, tagline, 255, 0, 255);
+        }
+    }
+
     g_n_vis = 0;
-    if (query.len > 0) {
-        // Candidate boxes: confident tracker boxes only.
+    if (query.len > 0 and !refreshing) {
+        //TODO Candidate boxes: confident tracker boxes only.
         var cand: [MAX_VT]usize = undefined;
         var nc: usize = 0;
         var i: usize = 0;
         while (i < g_n_vt) : (i += 1) {
-            if (g_vtracks[i].conf >= CONF_MIN) {
+            if (g_vtracks[i].active and g_vtracks[i].conf >= TRACK_CONF_MIN) {
                 cand[nc] = i;
                 nc += 1;
             }
         }
-        // Highest confidence first (insertion sort; nc is tiny).
+        //TODO Highest confidence first (insertion sort; nc is tiny).
         var s: usize = 1;
         while (s < nc) : (s += 1) {
             const ci = cand[s];
@@ -886,15 +1155,14 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
             while (b > 0 and g_vtracks[cand[b - 1]].conf < g_vtracks[ci].conf) : (b -= 1) cand[b] = cand[b - 1];
             cand[b] = ci;
         }
-        // Never paint more boxes than the detector reported (0 detections -> none);
-        // drop overlaps so duplicate/drifted tracks cannot multiply.
+        //FIXME Never paint more boxes than the detector reported (0 detections -> none) and drop overlaps so duplicate/drifted tracks cannot multiply.
         const cap: usize = if (g_det_n < 0) nc else @min(nc, @as(usize, @intCast(g_det_n)));
         for (cand[0..nc]) |ci| {
             if (g_n_vis >= cap) break;
-            const bx = e.Box{ .x = g_vtracks[ci].cx, .y = g_vtracks[ci].cy, .h = g_vtracks[ci].h, .w = g_vtracks[ci].w };
+            const bx = e.Box{ .x = g_vtracks[ci].cx, .y = g_vtracks[ci].cy, .h = g_vtracks[ci].h, .w = g_vtracks[ci].w, .score = 0 };
             var dup = false;
             for (g_vis[0..g_n_vis]) |kj| {
-                const kb = e.Box{ .x = g_vtracks[kj].cx, .y = g_vtracks[kj].cy, .h = g_vtracks[kj].h, .w = g_vtracks[kj].w };
+                const kb = e.Box{ .x = g_vtracks[kj].cx, .y = g_vtracks[kj].cy, .h = g_vtracks[kj].h, .w = g_vtracks[kj].w, .score = 0 };
                 if (boxIou(bx, kb) > NMS_IOU) {
                     dup = true;
                     break;
@@ -906,16 +1174,12 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
         }
         for (g_vis[0..g_n_vis]) |ci| {
             const t = g_vtracks[ci];
-            const bx = e.Box{ .x = t.cx, .y = t.cy, .h = t.h, .w = t.w };
-            drawBox(dst, stride, ww, wh, ox, oy, vw, vh, bx);
-            var tagbuf: [48]u8 = undefined;
-            const tagline = std.fmt.bufPrint(&tagbuf, "{d:.1}s {d:.2}", .{ t.t_s, t.conf }) catch "";
+            const bx = e.Box{ .x = t.cx, .y = t.cy, .h = t.h, .w = t.w, .score = 0 };
+            drawBoxCol(dst, stride, ww, wh, ox, oy, vw, vh, bx, 0, 255, 200, 0);
+            var tagbuf: [96]u8 = undefined;
+            const tagline = std.fmt.bufPrint(&tagbuf, "TRACKING: {s} | {d:.2}", .{ query, t.conf }) catch "";
             drawTag(dst, stride, ww, wh, bx, ox, oy, vw, vh, tagline, 0, 255, 200);
         }
-    }
-    if (g_both) {
-        var bi: usize = 0;
-        while (bi < g_det_n) : (bi += 1) drawBoxCol(dst, stride, ww, wh, ox, oy, vw, vh, g_det_out[bi], 0, 255, 0);
     }
     drawHud(dst, stride, ww, wh, query, input, action, refreshing);
     maybeDumpFrame(dst, stride, ww, wh);
@@ -923,8 +1187,7 @@ fn render(rgb: []const u8, w: usize, h: usize, query: []const u8, input: []const
     _ = screen_post_window(g_app.win, buf, 1, @ptrCast(&rect), 0);
 }
 
-//MARK: - tracker + async detect worker
-
+//MARK: - async detect worker + tracking boxes post detection
 fn clampUsize(v: isize, lo: usize, hi: usize) usize {
     if (v < 0) return lo;
     const u: usize = @intCast(v);
@@ -932,9 +1195,6 @@ fn clampUsize(v: isize, lo: usize, hi: usize) usize {
     return u;
 }
 
-/// Downscale RGB to grayscale at the tracker resolution into `gray`
-/// (stride = w / g_trk_scale), averaging a scale x scale box per output pixel
-/// (better than point-sampling a soft feed).
 fn fillGray(gray: []u8, rgb: []const u8, w: usize, h: usize) void {
     if (w == 0 or h == 0) return;
     const s = if (g_trk_scale == 0) 1 else g_trk_scale;
@@ -964,8 +1224,6 @@ fn fillGray(gray: []u8, rgb: []const u8, w: usize, h: usize) void {
     }
 }
 
-/// Copy a tw x th grayscale patch centred at (cx, cy) [tracker px] into the
-/// track's slot, set its centre, and precompute the mean/energy for NCC.
 fn setTemplate(t: *Track, gray: []const u8, gw: usize, gh: usize, cx: isize, cy: isize, tw: usize, th: usize) void {
     const ox = clampUsize(cx - @as(isize, @intCast(tw / 2)), 0, gw - tw);
     const oy = clampUsize(cy - @as(isize, @intCast(th / 2)), 0, gh - th);
@@ -984,8 +1242,6 @@ fn setTemplate(t: *Track, gray: []const u8, gw: usize, gh: usize, cx: isize, cy:
     templateStats(t);
 }
 
-/// Recompute the template mean and energy (sum of squared deviations) — the
-/// constants NCC needs.
 fn templateStats(t: *Track) void {
     const base = t.slot * TRK_PATCH_MAX * TRK_PATCH_MAX;
     var sum: u64 = 0;
@@ -1010,9 +1266,6 @@ fn templateStats(t: *Track) void {
     t.tnorm = dev;
 }
 
-/// Zero-mean normalised cross-correlation of the track's template against the
-/// grayscale patch at (ox, oy). Returns a score in [-1, 1]; 0 when the frame
-/// patch is flat (correlation undefined). Out-of-bounds patches score -1.
 fn nccAt(gray: []const u8, gw: usize, gh: usize, t: *const Track, ox: isize, oy: isize) f32 {
     if (ox < 0 or oy < 0) return -1;
     const x0: usize = @intCast(ox);
@@ -1042,15 +1295,12 @@ fn nccAt(gray: []const u8, gw: usize, gh: usize, t: *const Track, ox: isize, oy:
     return cross / den;
 }
 
-/// Sub-pixel peak of a parabola through NCC scores s0 (x-1), s1 (x), s2 (x+1).
 fn parabPeak(s0: f32, s1: f32, s2: f32) f32 {
     const den = s0 - 2.0 * s1 + s2;
     if (@abs(den) < 1e-6) return 0;
     return std.math.clamp(0.5 * (s0 - s2) / den, -0.5, 0.5);
 }
 
-/// Blend the current frame patch at the track centre into the template, then
-/// recompute its stats. Only called while confidently and tightly locked.
 fn refreshTemplate(t: *Track, gray: []const u8, gw: usize, gh: usize) void {
     const cx: isize = @intFromFloat(t.x * @as(f32, @floatFromInt(gw)));
     const cy: isize = @intFromFloat(t.y * @as(f32, @floatFromInt(gh)));
@@ -1070,13 +1320,6 @@ fn refreshTemplate(t: *Track, gray: []const u8, gw: usize, gh: usize) void {
     templateStats(t);
 }
 
-/// (Re)anchor a track to a detector box: sample its template from the anchor frame
-/// (the frame the detector actually ran on), advance the centre to the predicted
-/// *current* position using the anchor latency and the mean motion of the locked
-/// tracks, and set age 0 so the next frame does a wide coarse-to-fine acquire.
-/// Called both for brand-new tracks and for every track the detector re-confirms,
-/// so a track can never accumulate drift — it is snapped back onto the object once
-/// per detection cycle.
 fn anchorTrack(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, lat: f32, pvx: f32, pvy: f32, serial: u32) void {
     const s = if (g_trk_scale == 0) 1 else g_trk_scale;
     const min_trk: usize = @max(TRK_MIN_SRC / s, 3);
@@ -1087,6 +1330,7 @@ fn anchorTrack(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Bo
     const cx: isize = @intFromFloat(b.x * @as(f32, @floatFromInt(gw)));
     const cy: isize = @intFromFloat(b.y * @as(f32, @floatFromInt(gh)));
     setTemplate(t, anchor_gray, gw, gh, cx, cy, tw, th);
+
     t.ax = t.x; // anchor-time centre (setTemplate put us there)
     t.ay = t.y;
     t.lat = lat;
@@ -1094,9 +1338,8 @@ fn anchorTrack(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Bo
     t.h = b.h;
     t.det_serial = serial;
     t.miss = 0;
-    t.conf = 0; // not painted until the current frame re-locks
-    // Prefer the track's own learned velocity (accurate for a car it was already
-    // tracking); a brand-new track has none, so fall back to the group prior.
+    t.conf = 0;
+
     const vx0 = if (t.age > 0 and (t.vx != 0 or t.vy != 0)) t.vx else pvx;
     const vy0 = if (t.age > 0 and (t.vx != 0 or t.vy != 0)) t.vy else pvy;
     t.vx = vx0;
@@ -1112,7 +1355,7 @@ fn anchorTrack(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Bo
     }
 }
 
-/// Create a new track for a detector box (see anchorTrack).
+//TODO Create a new track for a detector box (see anchorTrack).
 fn seedTrack(anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, lat: f32, pvx: f32, pvy: f32, serial: u32) bool {
     if (g_n_tracks >= TRK_MAX) return false;
     const slot = g_n_tracks;
@@ -1122,13 +1365,6 @@ fn seedTrack(anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, lat: f32, 
     return true;
 }
 
-/// On a detector re-confirmation, refresh the track's template from the anchor
-/// frame at the detection box (so it keeps tracking the object's current
-/// appearance) but KEEP the track's own position and velocity: the per-frame
-/// tracker just carries on from where it is. This is the "take the detected patch
-/// and keep matching it until the next detection" model. A track that has drifted
-/// onto background will now fail to match the (correct) template and be dropped,
-/// instead of being yanked around by a fresh wide re-acquire every cycle.
 fn refreshFromAnchor(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b: e.Box, serial: u32) void {
     const s = if (g_trk_scale == 0) 1 else g_trk_scale;
     const min_trk: usize = @max(TRK_MIN_SRC / s, 3);
@@ -1149,24 +1385,19 @@ fn refreshFromAnchor(t: *Track, anchor_gray: []const u8, gw: usize, gh: usize, b
     t.miss = 0;
 }
 
-/// Reconcile a fresh detection batch with the live tracks: match each detection
-/// to the nearest track (refresh its size, reset its miss), and seed a new track
-/// for any unmatched detection. Existing tracks are *not* wiped, so a
-/// re-detection no longer makes the boxes jump.
 fn trackAssociate(anchor_rgb: []const u8, aw: usize, ah: usize, boxes: []const e.Box, n: usize, latency: u32, serial: u32) void {
     const s = if (g_trk_scale == 0) 1 else g_trk_scale;
     const gw = aw / s;
     const gh = ah / s;
     if (gw == 0 or gh == 0 or n == 0) return;
+
     fillGray(g_gray[0 .. gw * gh], anchor_rgb, aw, ah);
     const gray = g_gray[0 .. gw * gh];
     var used: [TRK_MAX]bool = @splat(false);
     const gate: f32 = 0.20; // normalized centre distance, at the anchor time
     const seed_gate: f32 = 0.10; // don't spawn a new track inside this of any track
     const lat: f32 = @floatFromInt(@min(latency, 240));
-    // Prior motion for genuinely new objects: the mean velocity of the tracks
-    // already locked (the same feed moves together), used to advance a new box
-    // from the anchor time to now.
+
     var pvx: f32 = 0;
     var pvy: f32 = 0;
     var np: f32 = 0;
@@ -1227,7 +1458,6 @@ fn trackAssociate(anchor_rgb: []const u8, aw: usize, ah: usize, boxes: []const e
     }
 }
 
-/// Drop track `i` (swap-remove the last track into its place, patch included).
 fn removeTrack(i: usize) void {
     const last = g_n_tracks - 1;
     if (i != last) {
@@ -1241,9 +1471,6 @@ fn removeTrack(i: usize) void {
     g_n_tracks -= 1;
 }
 
-/// Best NCC match for a track's template in a square window of radius R around
-/// (ccx, ccy), sampled every `step` px (step 1 => exhaustive). Returns the peak
-/// score and the patch centre. `bx`/`by` are the centre coordinates.
 const Match = struct { best: f32, bx: isize, by: isize };
 
 fn searchBest(gray: []const u8, gw: usize, gh: usize, t: *const Track, ccx: isize, ccy: isize, R: isize, step: isize) Match {
@@ -1268,9 +1495,7 @@ fn searchBest(gray: []const u8, gw: usize, gh: usize, t: *const Track, ccx: isiz
     return .{ .best = best, .bx = bx, .by = by };
 }
 
-/// One tracker step on the current frame: for every track predict with velocity,
-/// NCC-match a small window, sub-pixel refine, EMA-smooth, refresh/coast, then
-/// drop tracks that have failed to lock for MISS_MAX frames.
+//TODO predict with velocity, NCC-match a small window, sub-pixel refine, EMA-smooth, refresh/coast, then drop tracks that have failed to lock for MISS_MAX frames.
 fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
     const s = if (g_trk_scale == 0) 1 else g_trk_scale;
     const gw = w / s;
@@ -1300,9 +1525,7 @@ fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
         var bx: isize = ccx;
         var by: isize = ccy;
         if (acquiring) {
-            // First frame after a (re)anchor: coarse-to-fine wide acquire so an
-            // object that moved during the ~1.8s detection latency is found without
-            // an O(r^2) full-res sweep.
+            //TODO First frame after a (re)anchor and coarse-to-fine wide acquire so detection found without an O(r^2) full-res sweep.
             const coarse = searchBest(gray, gw, gh, t, ccx, ccy, r_acq, TRK_ACQ_STEP);
             const fine = searchBest(gray, gw, gh, t, coarse.bx, coarse.by, TRK_ACQ_STEP + 1, 1);
             best = fine.best;
@@ -1315,9 +1538,7 @@ fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
             bx = m.bx;
             by = m.by;
         }
-        if (best < CONF_MIN) {
-            // Too weak a match: coast on the last velocity and stop painting
-            // (render gates on conf); drop the track if it stays unlocked.
+        if (best < TRACK_CONF_MIN) {
             t.x = std.math.clamp(t.x + t.vx, halfw / gwf, 1.0 - halfw / gwf);
             t.y = std.math.clamp(t.y + t.vy, halfh / ghf, 1.0 - halfh / ghf);
             t.conf = if (best > 0) best else 0;
@@ -1326,7 +1547,7 @@ fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
             t.vy *= 0.85;
             continue;
         }
-        // Sub-pixel refinement from the NCC peak and its 4 neighbours.
+        //TODO Sub-pixel refinement from the NCC peak and its 4 neighbours.
         const ptx = -@as(isize, @intCast(t.tpx / 2));
         const pty = -@as(isize, @intCast(t.tpy / 2));
         const sx0 = nccAt(gray, gw, gh, t, bx - 1 + ptx, by + pty);
@@ -1337,14 +1558,9 @@ fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
         const dys = parabPeak(sy0, best, sy2);
         const ncx = (@as(f32, @floatFromInt(bx)) + dxs) / gwf;
         const ncy = (@as(f32, @floatFromInt(by)) + dys) / ghf;
-        // Only update the velocity EMA on ordinary tracking frames: on the
-        // (re)anchor acquisition frame the (possibly large) jump from the
-        // predicted to the found position is NOT one frame's motion, so feeding it
-        // into the EMA would poison vx/vy and make the box oscillate.
+
         if (acquiring) {
             if (t.lat > 0.5) {
-                // Estimate velocity directly from the object's total displacement
-                // between the anchor frame and now (displacement / latency frames).
                 t.vx = (ncx - t.ax) / t.lat;
                 t.vy = (ncy - t.ay) / t.lat;
             }
@@ -1359,9 +1575,7 @@ fn trackerStep(rgb: []const u8, w: usize, h: usize) void {
         t.age +%= 1;
         if (g_tmpl_refresh and best > 0.85) refreshTemplate(t, gray, gw, gh);
     }
-    // Drop tracks that never re-locked, or that the detector has not re-confirmed
-    // for two batches (spurious/departed objects die here even if still confidently
-    // matching some background patch).
+    //TODO Drop tracks that never re-locked or that the detector has not re-confirmed
     var j: usize = 0;
     while (j < g_n_tracks) {
         const t = g_tracks[j];
@@ -1381,8 +1595,14 @@ fn nowNs() u64 {
     return @as(u64, @intCast(tv.sec)) * std.time.ns_per_s + @as(u64, @intCast(tv.usec)) * std.time.ns_per_us;
 }
 
-/// Accumulate tracker cost/confidence and, once per ~2s, log FPS + tracker ms so
-/// the resolution/patch-size tradeoff can be tuned against a real budget.
+fn detectionAgeSeconds() f32 {
+    const done = g_det_done_ns.load(.acquire);
+    if (done == 0) return 0;
+    const now = nowNs();
+    return if (now > done) @as(f32, @floatFromInt(now - done)) / 1e9 else 0;
+}
+
+//TODO just a profiler to accumulate tracker cost/confidence once per ~2s log FPS + tracker ms to resolve patch size/detection tradeoff
 fn profileTick(track_ns: u64, n_tracks: usize, conf_sum: f64) void {
     g_prof_frames += 1;
     g_prof_track_ns += track_ns;
@@ -1416,6 +1636,9 @@ fn detectWorker() void {
         var qz: [65]u8 = undefined;
         var w: usize = 0;
         var h: usize = 0;
+        var query_gen: u32 = 0;
+        var frame_gen: u32 = 0;
+        var frame_time_ns: u64 = 0;
         var go = false;
         lockMutex(&g_det_mutex);
         if (g_det_req != seen) {
@@ -1423,6 +1646,9 @@ fn detectWorker() void {
             w = g_det_w;
             h = g_det_h;
             qz = g_det_qz;
+            query_gen = g_det_submit_query_gen;
+            frame_gen = g_det_submit_gen;
+            frame_time_ns = g_det_submit_time_ns;
             go = true;
         }
         g_det_mutex.unlock();
@@ -1430,23 +1656,39 @@ fn detectWorker() void {
             sleepMs(2);
             continue;
         }
-        // g_det_frame is stable for the duration of the job (the main loop only
-        // overwrites it when !g_det_busy), so it doubles as the tracker anchor.
+
         var boxes: [64]e.Box = undefined;
-        lockMutex(&g_engine_lock);
+        const detect_started_ns = nowNs();
+
+        lockEngine();
+
         const nd = e.cyclops_detect(g_app.falcon, &g_det_frame, w, h, @ptrCast(&qz), &boxes, boxes.len, 96);
         g_engine_lock.unlock();
+        const detect_ended_ns = nowNs();
+        const detect_elapsed_ns = if (detect_ended_ns > detect_started_ns) detect_ended_ns - detect_started_ns else 1_000_000;
+        const detect_seconds: f32 = @as(f32, @floatFromInt(detect_elapsed_ns)) / 1e9;
+        g_app.log.log(slog.Severity.info, "cyclops: detect query=\"{s}\" boxes={d} latency={d:.2}s rate={d:.2} fps", .{
+            std.mem.sliceTo(&qz, 0), nd, detect_seconds, 1.0 / detect_seconds,
+        });
         if (g_dump_src_every != 0 and g_dump_src_seq < 100 and (g_dump_src_seq % g_dump_src_every) == 0) {
-            var name: [64]u8 = undefined;
-            const s = std.fmt.bufPrint(&name, "/data/qnxgui/anchor_{d:0>5}.ppm", .{g_dump_src_seq}) catch "";
-            if (s.len + 1 < name.len) {
-                name[s.len] = 0;
-                const n3 = w * h * 3;
-                if (n3 <= g_det_frame.len) dumpPPM(@ptrCast(&name), g_det_frame[0..n3], w, h);
-            }
-            g_app.log.log(slog.Severity.info, "cyclops: ANCHOR {d} q={s} n={d}", .{ g_dump_src_seq, std.mem.sliceTo(&qz, 0), nd });
-            var li: usize = 0;
             const nn: usize = if (nd > 0) @intCast(nd) else 0;
+            var anchor_name: [64]u8 = undefined;
+            const anchor_path = std.fmt.bufPrint(&anchor_name, "/data/qnxgui/anchor_{d:0>5}.ppm", .{g_dump_src_seq}) catch "";
+            if (anchor_path.len + 1 < anchor_name.len) {
+                anchor_name[anchor_path.len] = 0;
+                const n3 = w * h * 3;
+                if (n3 <= g_det_frame.len) {
+                    dumpPPM(@ptrCast(&anchor_name), g_det_frame[0..n3], w, h);
+                    var detected_name: [64]u8 = undefined;
+                    const detected_path = std.fmt.bufPrint(&detected_name, "/data/qnxgui/detected_{d:0>5}.ppm", .{g_dump_src_seq}) catch "";
+                    if (detected_path.len + 1 < detected_name.len) {
+                        detected_name[detected_path.len] = 0;
+                        dumpPPMWithBoxes(@ptrCast(&detected_name), g_det_frame[0..n3], w, h, boxes[0..nn]);
+                    }
+                }
+            }
+            g_app.log.log(slog.Severity.info, "cyclops: ANCHOR {d} gen={d} q={s} n={d}", .{ g_dump_src_seq, frame_gen, std.mem.sliceTo(&qz, 0), nd });
+            var li: usize = 0;
             while (li < nn) : (li += 1) {
                 const b = boxes[li];
                 g_app.log.log(slog.Severity.info, "cyclops: BOXES {d} {d:.4} {d:.4} {d:.4} {d:.4}", .{ g_dump_src_seq, b.x, b.y, b.w, b.h });
@@ -1456,9 +1698,11 @@ fn detectWorker() void {
         lockMutex(&g_det_mutex);
         g_det_out = boxes;
         g_det_n = nd;
-        g_det_frame_idx = g_det_submit_gen;
+        g_det_frame_idx = frame_gen;
         g_det_qz_done = qz;
-        g_det_time_s = if (g_det_submit_time_ns > g_t0_ns) @as(f32, @floatFromInt(g_det_submit_time_ns - g_t0_ns)) / 1e9 else 0;
+        g_det_done_query_gen = query_gen;
+        g_det_time_s = if (frame_time_ns > g_t0_ns) @as(f32, @floatFromInt(frame_time_ns - g_t0_ns)) / 1e9 else 0;
+        g_det_done_ns.store(detect_ended_ns, .release);
         g_det_result +%= 1;
         g_det_busy = false;
         g_det_mutex.unlock();
@@ -1480,16 +1724,12 @@ fn viewfinderCb(_: i32, buf: ?*anyopaque, arg: ?*anyopaque) callconv(.c) void {
         _ = g_cam.ret(g_app.cam, buf);
         return;
     }
-    // Byte order: the file_camera (frametype 31) delivers the uncompressed MOV as
-    // BGR(A) per pixel — NOT the R,G,B(,A) a real camera reports (verified against
-    // the source clip: reading it as R,G,B swaps red/blue). A swapped buffer wrecks
-    // both the colours AND the detector fed from it (misplaced/spurious boxes), so
-    // pick the right triplet *and* byte order per source.
+
     const filecam = (b.frametype == 31);
     const roff: usize = if (filecam) 1 else 0;
-    const ro: usize = if (filecam) roff + 2 else roff;
+    const ro: usize = roff;
     const go: usize = roff + 1;
-    const bo: usize = if (filecam) roff else roff + 2;
+    const bo: usize = roff + 2;
     if (!g_vf_logged) {
         g_vf_logged = true;
         g_app.log.log(slog.Severity.info, "cyclops: vf frametype={d} stride={d} {d}x{d}", .{ b.frametype, b.stride, w, h });
@@ -1512,12 +1752,10 @@ fn viewfinderCb(_: i32, buf: ?*anyopaque, arg: ?*anyopaque) callconv(.c) void {
     g_frame_time_ns = nowNs();
     g_frame_lock.unlock();
     _ = @atomicRmw(u32, &g_frame_gen, .Add, 1, .release);
-    // NOTE: do not call camera_return_buffer here; the Camera Library's own
-    // callback wrapper returns the buffer after this returns (calling it too
-    // makes the library's return fail with EINVAL and starves the pool).
+    // XXX do not call camera_return_buffer here since Camera Library's callback wrapper returns buffer after this..calling it also makes library's return fail with EINVAL and starves the pool.
 }
 
-//MARK: - instruction parsing (main thread)
+//MARK: - instruction parsing (background worker; results committed on main)
 
 const CollectSink = struct {
     list: *std.ArrayList(u8),
@@ -1553,47 +1791,61 @@ fn jsonStr(v: ?std.json.Value) []const u8 {
     return "";
 }
 
-fn applyInstruction(query: []const u8, action: []const u8, message: []const u8) void {
-    const q = trim(query);
-    const act: Action = if (std.mem.eql(u8, action, "alert"))
+fn makeInstructionResult(query: []const u8, action: []const u8, message: []const u8) InstructionResult {
+    var result = InstructionResult{};
+    result.action = if (std.mem.eql(u8, action, "alert"))
         .alert
     else if (std.mem.eql(u8, action, "clear"))
         .clear
     else
         .highlight;
-    lockMutex(&g_app.mutex);
-    if (act == .clear or q.len == 0) {
-        g_app.query_z[0] = 0;
-        g_app.query_len = 0;
-    } else {
-        const nq = @min(q.len, g_app.query_z.len - 1);
-        @memcpy(g_app.query_z[0..nq], q[0..nq]);
-        g_app.query_z[nq] = 0;
-        g_app.query_len = nq;
+    const q = trim(query);
+    if (result.action != .clear and q.len > 0) {
+        result.query_len = @min(q.len, result.query.len - 1);
+        @memcpy(result.query[0..result.query_len], q[0..result.query_len]);
     }
-    g_app.action = act;
-    // Arm the "Refreshing" spinner for a new non-clear query; it is dismissed by
-    // the first detection that actually ran with the new query.
-    g_app.refreshing = (act != .clear and q.len > 0);
-    g_refresh_spin = 0;
-    g_alert_armed = true; // a new instruction re-arms the alert latch
-    const nm = @min(message.len, g_app.alert_msg.len);
-    @memcpy(g_app.alert_msg[0..nm], message[0..nm]);
-    g_app.alert_len = nm;
+    result.message_len = @min(message.len, result.message.len);
+    @memcpy(result.message[0..result.message_len], message[0..result.message_len]);
+    return result;
+}
+
+fn applyInstruction(parsed: InstructionResult) void {
+    lockMutex(&g_app.mutex);
+    if (parsed.generation != g_app.request_generation) {
+        g_app.mutex.unlock();
+        return;
+    }
+    g_app.query_z = parsed.query;
+    g_app.query_len = parsed.query_len;
+    g_app.action = parsed.action;
+    g_app.query_generation = parsed.generation;
+    g_app.parsing_instruction = false;
+    g_app.refreshing = (parsed.action != .clear and parsed.query_len > 0);
+    @memset(&g_app.alert_msg, 0);
+    @memcpy(g_app.alert_msg[0..parsed.message_len], parsed.message[0..parsed.message_len]);
+    g_app.alert_len = parsed.message_len;
     g_app.mutex.unlock();
-    // A new instruction invalidates the current tracking set (and a "clear"
-    // stops detection entirely by leaving the query empty).
-    g_n_tracks = 0;
-    g_app.log.log(slog.Severity.info, "cyclops: instruction -> {s} \"{s}\"", .{ @tagName(act), if (act == .clear) "" else q });
+
+    g_refresh_spin = 0;
+    g_alert_armed = true;
+
+    if (parsed.action == .clear or parsed.query_len == 0) {
+        g_n_tracks = 0;
+        clearTrackers(); //FIXME clear tracking onlty on clear or on blank query keep all trackers otherwise
+    }
+    lockMutex(&g_det_mutex);
+    g_det_n = 0;
+    g_det_mutex.unlock();
+    g_app.log.log(slog.Severity.info, "cyclops: instruction -> {s} \"{s}\"", .{
+        @tagName(parsed.action), parsed.query[0..parsed.query_len],
+    });
 }
 
 fn wordIn(s: []const u8, w: []const u8) bool {
     return std.mem.indexOf(u8, s, w) != null;
 }
 
-/// Cheap keyword fallback so "clear tracking" / "remove boxes" work even if the
-/// LFM parse is off. Clears when the instruction *starts* with a clear verb and
-/// either names boxes/tracking or is a bare command.
+//FIXME Cheap keyword fallback so "clear tracking" / "remove boxes" just work no LFM
 fn isClearInstruction(text: []const u8) bool {
     var lb: [96]u8 = undefined;
     const n = @min(text.len, lb.len);
@@ -1610,8 +1862,7 @@ fn isClearInstruction(text: []const u8) bool {
         wordIn(s, "overlay") or wordIn(s, "all") or wordIn(s, "every");
 }
 
-/// Seed the demo instruction so the window shows detections ("highlight all
-/// cars") on first open, without needing to type anything.
+//TODO demo window shows detections ("show all cars") on first open
 fn setDefaultInstruction() void {
     lockMutex(&g_app.mutex);
     const q = "cars";
@@ -1623,18 +1874,18 @@ fn setDefaultInstruction() void {
     @memset(&g_app.input, 0);
     @memcpy(g_app.input[0..preset.len], preset);
     g_app.input_len = preset.len;
+    g_app.refreshing = true;
     g_app.mutex.unlock();
+    g_refresh_spin = 0;
     g_app.log.log(slog.Severity.info, "cyclops: default instruction -> highlight \"cars\"", .{});
 }
 
-fn parseInstruction(text: []const u8) void {
+fn parseInstruction(text: []const u8) InstructionResult {
     if (isClearInstruction(text)) {
-        applyInstruction("", "clear", "");
-        return;
+        return makeInstructionResult("", "clear", "");
     }
     const lfm = g_app.lfm orelse {
-        applyInstruction(text, "highlight", "");
-        return;
+        return makeInstructionResult(text, "highlight", "");
     };
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
@@ -1642,7 +1893,7 @@ fn parseInstruction(text: []const u8) void {
 
     var out: std.ArrayList(u8) = .empty;
     var sink = CollectSink{ .list = &out, .alloc = a };
-    lockMutex(&g_engine_lock);
+    lockEngine();
     const run_res = llms.run(a, io, lfm, .{
         .messages = &.{.{ .role = "user", .content = text }},
         .system = LFM_SYSTEM,
@@ -1652,8 +1903,7 @@ fn parseInstruction(text: []const u8) void {
     g_engine_lock.unlock();
     _ = run_res catch |err| {
         g_app.log.log(slog.Severity.warning, "cyclops: parse failed ({s})", .{@errorName(err)});
-        applyInstruction(text, "highlight", "");
-        return;
+        return makeInstructionResult(text, "highlight", "");
     };
 
     if (extractJson(out.items)) |js| {
@@ -1663,37 +1913,103 @@ fn parseInstruction(text: []const u8) void {
                     const action = jsonStr(obj.get("action"));
                     const query = jsonStr(obj.get("query"));
                     const message = jsonStr(obj.get("message"));
-                    applyInstruction(if (query.len > 0) query else text, action, message);
-                    return;
+                    return makeInstructionResult(if (query.len > 0) query else text, action, message);
                 },
                 else => {},
             }
         }
     }
-    applyInstruction(text, "highlight", "");
+    return makeInstructionResult(text, "highlight", "");
 }
 
-//MARK: - input line
+fn instructionWorker() void {
+    var seen: u32 = 0;
+    while (true) {
+        var job = InstructionJob{};
+        var run = false;
+        lockMutex(&g_instruction_mutex);
+        if (g_instruction_req != seen) {
+            seen = g_instruction_req;
+            job = g_instruction_job;
+            run = true;
+        }
+        g_instruction_mutex.unlock();
+        if (!run) {
+            sleepMs(2);
+            continue;
+        }
+
+        var parsed = parseInstruction(job.text[0..job.len]);
+        parsed.generation = job.generation;
+        lockMutex(&g_instruction_mutex);
+        g_instruction_result = parsed;
+        g_instruction_result_ready = true;
+        g_instruction_mutex.unlock();
+        g_ui_dirty.store(true, .release);
+    }
+}
+
+fn takeInstructionResult() ?InstructionResult {
+    lockMutex(&g_instruction_mutex);
+    if (!g_instruction_result_ready) {
+        g_instruction_mutex.unlock();
+        return null;
+    }
+    const parsed = g_instruction_result;
+    g_instruction_result_ready = false;
+    g_instruction_mutex.unlock();
+    return parsed;
+}
+
+//FIXME pending since we show a refreshing modal beforehand
+fn dispatchPendingInstruction() void {
+    var job = InstructionJob{};
+    lockMutex(&g_app.mutex);
+    if (!g_app.instruction_pending) {
+        g_app.mutex.unlock();
+        return;
+    }
+    job.generation = g_app.request_generation;
+    job.len = g_app.pending_instruction_len;
+    @memcpy(job.text[0..job.len], g_app.pending_instruction[0..job.len]);
+    g_app.instruction_pending = false;
+    g_app.mutex.unlock();
+
+    lockMutex(&g_instruction_mutex);
+    g_instruction_job = job;
+    g_instruction_req +%= 1;
+    g_instruction_mutex.unlock();
+}
+
+//MARK: - input line for parsing user intents/alerts
 
 fn appendInput(ch: u8) void {
     lockMutex(&g_app.mutex);
-    defer g_app.mutex.unlock();
     if (g_app.input_len < g_app.input.len) {
         g_app.input[g_app.input_len] = ch;
         g_app.input_len += 1;
     }
+    g_app.mutex.unlock();
+    g_ui_dirty.store(true, .release);
 }
 
 fn backspaceInput() void {
     lockMutex(&g_app.mutex);
-    defer g_app.mutex.unlock();
     if (g_app.input_len > 0) g_app.input_len -= 1;
+    g_app.mutex.unlock();
+    g_ui_dirty.store(true, .release);
 }
 
 fn clearInput() void {
     lockMutex(&g_app.mutex);
-    defer g_app.mutex.unlock();
     g_app.input_len = 0;
+    g_app.mutex.unlock();
+    g_ui_dirty.store(true, .release);
+}
+
+fn toggleDetectionBoxes() void {
+    g_show_detection = !g_show_detection;
+    g_ui_dirty.store(true, .release);
 }
 
 fn submitInput() void {
@@ -1703,16 +2019,19 @@ fn submitInput() void {
     len = g_app.input_len;
     @memcpy(text[0..len], g_app.input[0..len]);
     g_app.input_len = 0;
-    // Start the "Refreshing" spinner the instant Enter is pressed (not after the
-    // LFM parse); applyInstruction keeps it for a new query and drops it for a
-    // clear. It stays up until the first Falcon detection for the new query lands.
     if (len > 0) {
         g_app.refreshing = true;
         g_refresh_spin = 0;
+        g_app.request_generation +%= 1;
+        g_app.pending_instruction = @splat(0);
+        @memcpy(g_app.pending_instruction[0..len], text[0..len]);
+        g_app.pending_instruction_len = len;
+        g_app.instruction_pending = true;
+        g_app.parsing_instruction = true;
     }
     g_app.mutex.unlock();
     if (len == 0) return;
-    parseInstruction(text[0..len]);
+    g_ui_dirty.store(true, .release); //XXX The main loop must post this modal frame before it dispatches any model work.
 }
 
 fn handleEvent(ev: ?*anyopaque) void {
@@ -1727,6 +2046,7 @@ fn handleEvent(ev: ?*anyopaque) void {
                 g_win_h = @intCast(sz[1]);
                 _ = screen_set_window_property_iv(g_app.win, SCREEN_PROPERTY_BUFFER_SIZE, @ptrCast(&sz));
                 _ = screen_set_window_property_iv(g_app.win, SCREEN_PROPERTY_SOURCE_SIZE, @ptrCast(&sz));
+                g_ui_dirty.store(true, .release);
             }
         }
         return;
@@ -1742,14 +2062,12 @@ fn handleEvent(ev: ?*anyopaque) void {
     var cap: i32 = 0;
     _ = screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_CAP, &cap);
 
-    // Ctrl combos: Screen reports the letter in KEY_CAP and the Ctrl modifier in
-    // MODIFIERS (SYM may be a keycode). Ctrl+Q quits; Ctrl+C clears the input box
-    // (keeping the current highlight) so a new query can be typed; never type the letter.
     if ((modifiers & KEYMOD_CTRL) != 0) {
         if (cap >= 'a' and cap <= 'z') {
             const ctrl = cap - ('a' - 1); // Ctrl+A..Ctrl+Z -> 0x01..0x1A
             if (ctrl == 0x11) g_quit.store(true, .release) // Ctrl+Q
-            else if (ctrl == 0x03) clearInput(); // Ctrl+C
+            else if (ctrl == 0x03) clearInput() // Ctrl+C
+            else if (ctrl == 0x04) toggleDetectionBoxes(); // Ctrl+D
         }
         return;
     }
@@ -1760,6 +2078,10 @@ fn handleEvent(ev: ?*anyopaque) void {
         }
         if (sym == 0x03) { // Ctrl+C reported as a control sym on some keyboards
             clearInput();
+            return;
+        }
+        if (sym == 0x04) { // Ctrl+D reported as a control sym on some keyboards
+            toggleDetectionBoxes();
             return;
         }
         if (sym >= 0x20 and sym < 0x7f) appendInput(@intCast(sym));
@@ -1773,7 +2095,6 @@ fn handleEvent(ev: ?*anyopaque) void {
 }
 
 //MARK: - loader (models load on a worker thread; the main thread draws progress)
-
 const BRAILLE = [_]u21{ 0x280B, 0x2819, 0x2839, 0x2838, 0x283C, 0x2834, 0x2826, 0x2827, 0x2807, 0x280F };
 
 fn drawBraille(buf: [*]u8, stride: usize, w: usize, h: usize, x0: usize, y0: usize, cp: u21, scale: usize, r: u8, g: u8, b: u8) void {
@@ -1796,16 +2117,15 @@ fn drawBraille(buf: [*]u8, stride: usize, w: usize, h: usize, x0: usize, y0: usi
     }
 }
 
-/// Model loads for the worker thread (falcon first, then lfm).
+//NOTE: Worker thread models: Falcon Perception DETECT + NanoTrackv3 TRACK + LFM3 1.7B ALERT
 fn loadModels(ok: *std.atomic.Value(bool), loaded: *std.atomic.Value(bool)) void {
     const falcon = e.model_create_ex_named("falcon", "", 32, 0.0, 0.9, 40) orelse {
         loaded.store(true, .release);
         return;
     };
     g_app.falcon = falcon;
-    // Cap the detector input (image-token / speed trade-off; see cyclops_set_max_dim).
     e.cyclops_set_max_dim(DETECT_MAX_DIM);
-    // NanoTrack-V3 tracker — mandatory: the app cannot run without it.
+
     var nlen: usize = 0;
     const nblob: ?[*]const u8 = e.model_blob("nanotrack", &nlen);
     if (nblob) |ptr| {
@@ -1833,9 +2153,6 @@ fn loadModels(ok: *std.atomic.Value(bool), loaded: *std.atomic.Value(bool)) void
     loaded.store(true, .release);
 }
 
-/// The one frame shown while the models load: title, a braille spinner and an
-/// indeterminate progress bar (the framework's progress components render to a
-/// terminal scene, not a raw Screen buffer, so this is drawn by hand).
 fn renderLoader(step: usize) void {
     const win = g_app.win orelse return;
     var arr: ?*anyopaque = null;
@@ -1855,7 +2172,6 @@ fn renderLoader(step: usize) void {
 
     fillRect(dst, stride, w, h, 0, 0, w, h, 0x12, 0x12, 0x18);
 
-    // Title, centred.
     const ts: usize = 5;
     const title = "CYCLOPS";
     const tw = title.len * 8 * ts;
@@ -1863,8 +2179,8 @@ fn renderLoader(step: usize) void {
     const ty = if (h > 220) h / 2 - 90 else 40;
     drawText(dst, stride, w, h, tx, ty, title, ts, 0x7a, 0xd0, 0xff);
 
-    // Braille spinner + label, centred under the title.
-    const cell = 2 * (2 * 5 + 5); // braille cell width at scale 5
+    //TODO Braille spinner + label centred under the title to stop you guys panicking
+    const cell = 2 * (2 * 5 + 5);
     const label = "loading models";
     const lw = label.len * 8 * 2;
     const row_w = cell + 8 + lw;
@@ -1874,7 +2190,7 @@ fn renderLoader(step: usize) void {
     drawBraille(dst, stride, w, h, rx, ry, cp, 5, 0xfa, 0xb2, 0x83);
     drawText(dst, stride, w, h, rx + cell + 8, ry, label, 2, 0xc8, 0xc8, 0xd0);
 
-    // Indeterminate bar, centred.
+    // TODO Indeterminate bar that we can probably replace with a determinate for model load callbacks
     const bx0: usize = if (w > 200) w / 10 else 20;
     const bw: usize = if (w > 2 * bx0) w - 2 * bx0 else 40;
     const by = ry + 60;
@@ -1891,8 +2207,6 @@ fn renderLoader(step: usize) void {
     var rect = [4]i32{ 0, 0, @intCast(w), @intCast(h) };
     _ = screen_post_window(win, buf, 1, @ptrCast(&rect), 0);
 }
-
-//MARK: - main
 
 pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     var unit: i32 = 2; // 2 = the demo's file_camera; USB UVC is usually 5
@@ -1915,10 +2229,7 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     }
     if (infer_every == 0) infer_every = 1;
 
-    // Detection (Falcon, ~1.8s/frame) runs on the engine's worker pool. Cap that
-    // pool to leave a couple of cores for the render loop, so the video keeps
-    // playing at ~realtime while detection runs off-thread. Respect an explicit
-    // QNX_AGENT_THREADS if the user set one.
+    //FIXME Cap slow det pool to leave a couple of cores for the render loop, so the video keeps playing at ~realtime while detection runs off-thread
     if (std.c.getenv("QNX_AGENT_THREADS") == null) {
         const rc = sysconf(SC_NPROCESSORS_ONLN);
         const total: usize = if (rc > 0) @intCast(rc) else 4;
@@ -1944,9 +2255,6 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     if (std.c.getenv("CYCLOPS_DUMP_SRC")) |s| {
         g_dump_src_every = std.fmt.parseInt(usize, std.mem.span(s), 10) catch 0;
     }
-    if (std.c.getenv("CYCLOPS_BOTH")) |s| {
-        g_both = !std.mem.eql(u8, std.mem.span(s), "0");
-    }
     if (std.c.getenv("CYCLOPS_DETECT_MS")) |s| {
         g_detect_ms = std.fmt.parseInt(u64, std.mem.span(s), 10) catch 0;
     }
@@ -1955,26 +2263,19 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     _ = g_app.log.register("cyclops", 4);
     g_app.log.log(slog.Severity.info, "cyclops: starting ({s})", .{build_model.name});
 
-    // Create the Screen window FIRST so we can show a loader while the (large)
-    // models load — otherwise the window only appears after the load and there
-    // is no feedback.
+    //FIXME Create the Screen window FIRST so we can show a loader while the (large) models load
     var ctx: ?*anyopaque = null;
     _ = screen_create_context(&ctx, SCREEN_APPLICATION_CONTEXT);
     g_app.ctx = ctx;
     var win: ?*anyopaque = null;
     _ = screen_create_window(&win, ctx);
-    // Managed window (Frame=Y): the desktop WM composites it and grants keyboard
-    // focus (SCREEN_PROPERTY_FOCUS is WM-controlled). It must also be in the
-    // winmgr's managed set (tests/desktop.sh). Size to the display up front so the
-    // buffers exist immediately; the camera frame is letterboxed/centred inside.
+
     _ = screen_manage_window(win, "Frame=Y");
     var fmt = SCREEN_FORMAT_RGBA8888;
     var usage = SCREEN_USAGE_WRITE;
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_FORMAT, &fmt);
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_USAGE, &usage);
-    // Fullscreen: size the window and its buffer to the display. Managed, so the
-    // WM composites it. On a WM resize we retune BUFFER_SIZE **in place** (like
-    // `st`); destroying/recreating buffers makes the WM composite black.
+
     var size = [2]i32{ 640, 360 };
     var disp_count: i32 = 0;
     _ = screen_get_context_property_iv(ctx, SCREEN_PROPERTY_DISPLAY_COUNT, &disp_count);
@@ -1999,8 +2300,7 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_VISIBLE, &vis);
     g_app.win = win;
 
-    // Load the models on a worker thread while the main thread animates the
-    // loader (they take a while: LFM 1.7B + Falcon 0.6B F16 are baked in).
+    //TODO Load the models on a worker thread while the main thread animates the loader LFM 1.7B + Falcon 0.6B F16 are baked into the exe
     var loaded = std.atomic.Value(bool).init(false);
     var load_ok = std.atomic.Value(bool).init(false);
     const ldr = std.Thread.spawn(.{ .stack_size = 64 * 1024 * 1024 }, loadModels, .{ &load_ok, &loaded }) catch null;
@@ -2020,7 +2320,6 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         g_app.log.log(slog.Severity.err, "cyclops: model load failed", .{});
         return 1;
     }
-
     g_cam = loadLibcam() orelse {
         g_app.log.log(slog.Severity.err, "cyclops: could not load libcam", .{});
         return 1;
@@ -2036,13 +2335,26 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         g_app.log.log(slog.Severity.info, "cyclops: viewfinder on unit {d} (handle {d})", .{ unit, cam });
     }
 
-    if (seed) |s| parseInstruction(s) else setDefaultInstruction();
+    if (seed) |s| applyInstruction(parseInstruction(s)) else setDefaultInstruction();
 
-    // Detector worker: keeps the main loop at the camera frame rate while the
-    // ~1.8s detect runs off-thread.
-    _ = std.Thread.spawn(.{ .stack_size = 32 * 1024 * 1024 }, detectWorker, .{}) catch null;
+    //TODO Detector worker that keeps the main loop at the camera frame rate while the ~1.8s detect (0.5 fps) runs off-thread.
+    _ = std.Thread.spawn(.{ .stack_size = 32 * 1024 * 1024 }, detectWorker, .{}) catch {
+        g_app.log.log(slog.Severity.err, "cyclops: could not start detector worker", .{});
+        return 1;
+    };
+    _ = std.Thread.spawn(.{ .stack_size = 32 * 1024 * 1024 }, instructionWorker, .{}) catch {
+        g_app.log.log(slog.Severity.err, "cyclops: could not start instruction worker", .{});
+        return 1;
+    };
 
     var local_result: u32 = 0;
+    var snap_w: usize = 0;
+    var snap_h: usize = 0;
+    var snap_len: usize = 0;
+    var snap_time_ns: u64 = 0;
+    var track_w: usize = 0;
+    var track_h: usize = 0;
+    var track_len: usize = 0;
     var ev: ?*anyopaque = null;
     _ = screen_create_event(&ev);
     while (true) {
@@ -2050,16 +2362,28 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         if (g_quit.load(.acquire)) break;
 
         const gen = @atomicLoad(u32, &g_frame_gen, .acquire);
-        if (gen != g_frame_seen and g_frame_len != 0) {
-            g_frame_seen = gen;
-
+        var frame_updated = false;
+        if (gen != g_frame_seen) {
             // Snapshot the latest frame so inference/render read a stable image.
             lockMutex(&g_frame_lock);
-            const sw = g_frame_w;
-            const sh = g_frame_h;
-            const sl = g_frame_len;
-            @memcpy(g_snap[0..sl], g_frame[0..sl]);
+            snap_w = g_frame_w;
+            snap_h = g_frame_h;
+            snap_len = g_frame_len;
+            snap_time_ns = g_frame_time_ns;
+            if (snap_len > 0) @memcpy(g_snap[0..snap_len], g_frame[0..snap_len]);
             g_frame_lock.unlock();
+            g_frame_seen = gen;
+            frame_updated = snap_len > 0;
+        }
+        const ui_dirty = g_ui_dirty.swap(false, .acq_rel);
+        if (frame_updated or ui_dirty) {
+            if (snap_len == 0) {
+                g_ui_dirty.store(true, .release);
+                std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+                continue;
+            }
+
+            if (takeInstructionResult()) |parsed| applyInstruction(parsed);
 
             var qz: [65]u8 = undefined;
             var alert: [160]u8 = undefined;
@@ -2068,6 +2392,9 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             var alert_len: usize = 0;
             var action: Action = .highlight;
             var refreshing: bool = false;
+            var request_generation: u32 = 0;
+            var query_generation: u32 = 0;
+            var parsing_instruction: bool = false;
             lockMutex(&g_app.mutex);
             qz = g_app.query_z;
             alert = g_app.alert_msg;
@@ -2076,7 +2403,23 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             input_len = g_app.input_len;
             action = g_app.action;
             refreshing = g_app.refreshing;
+            request_generation = g_app.request_generation;
+            query_generation = g_app.query_generation;
+            parsing_instruction = g_app.parsing_instruction;
             g_app.mutex.unlock();
+            const query_text = std.mem.sliceTo(&qz, 0);
+            var tracked_image = TrackImage{ .w = 0, .h = 0, .len = 0 };
+            if (frame_updated) {
+                tracked_image = resizeTrackRGB(&g_track_input, g_snap[0..snap_len], snap_w, snap_h);
+                if (track_w != 0 and (track_w != tracked_image.w or track_h != tracked_image.h)) clearTrackers();
+                track_w = tracked_image.w;
+                track_h = tracked_image.h;
+                track_len = tracked_image.len;
+                storeTrackHistory(gen, snap_time_ns, g_track_input[0..tracked_image.len], tracked_image.w, tracked_image.h);
+                const tt0 = if (g_profile) nowNs() else 0;
+                trackStep(g_track_input[0..tracked_image.len], tracked_image.w, tracked_image.h, snap_time_ns);
+                if (g_profile) profileTick(nowNs() - tt0, g_n_vt, 0);
+            }
 
             // Collect a finished detection (and (re)seed the tracker from it),
             // then hand the worker the next frame if it's idle.
@@ -2084,59 +2427,70 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
             if (g_det_result != local_result) {
                 local_result = g_det_result;
                 const nd = g_det_n;
-                // Did this result run with the query that is current now? A job
-                // submitted before the latest query change is stale: ignore it so
-                // the old query's boxes do not flash up, and keep waiting to dismiss
-                // the "Refreshing" spinner.
-                const same = std.mem.eql(u8, std.mem.sliceTo(&g_det_qz_done, 0), std.mem.sliceTo(&qz, 0));
-                if (qz[0] == 0) {
+                const same = g_det_done_query_gen == request_generation and
+                    query_generation == request_generation and
+                    std.mem.eql(u8, std.mem.sliceTo(&g_det_qz_done, 0), std.mem.sliceTo(&qz, 0));
+                if (!same) {
                     g_det_n = 0;
-                    clearTrackers();
+                } else if (qz[0] == 0) {
+                    g_det_n = 0;
                     g_alert_armed = true;
-                } else if (nd > 0 and same) {
+                } else if (nd > 0) {
                     const nn: usize = @intCast(nd);
-                    // Re-initialise a NanoTrack V3 tracker for every detected box,
-                    // using the anchor frame the detector actually ran on.
-                    reinitTrackers(g_det_frame[0..g_det_w * g_det_h * 3], g_det_w, g_det_h, g_det_out[0..nn], g_det_time_s);
-                    // One NOTICE per appearance: only fire while the latch is armed.
+                    //FIXME Reconcile against current tracks using the detector's anchor timestamp so stable objects do not jump back to stale boxes.
+                    const anchor_size = resizeTrackRGB(&g_track_anchor, g_det_frame[0 .. g_det_w * g_det_h * 3], g_det_w, g_det_h);
+                    reinitTrackers(
+                        g_track_anchor[0..anchor_size.len],
+                        anchor_size.w,
+                        anchor_size.h,
+                        g_det_out[0..nn],
+                        g_det_time_s,
+                        query_generation,
+                        query_text,
+                    );
+                    if (track_geometry.isColorQualifiedVehicleQuery(query_text)) {
+                        replayTrackerHistory(g_det_frame_idx, g_frame_seen);
+                    } else {
+                        for (g_vtracks[0..g_n_vt]) |*track| track.catchup = false;
+                    }
+
                     if (action == .alert and g_alert_armed) {
                         g_app.log.log(slog.Severity.notice, "cyclops: \"{s}\" detected ({d}) — {s}", .{
                             std.mem.sliceTo(&qz, 0), nn, alert[0..alert_len],
                         });
                         g_alert_armed = false;
                     }
-                } else if (same) {
-                    // Detection ran for the current query and found nothing: the
-                    // object is gone, so re-arm for its next appearance.
+                } else {
+                    clearTrackers();
                     g_alert_armed = true;
                 }
+
                 if (same) {
                     lockMutex(&g_app.mutex);
                     g_app.refreshing = false;
                     g_app.mutex.unlock();
                 }
             }
-            if (qz[0] != 0 and !g_det_busy and sl <= g_det_frame.len) {
+
+            if (frame_updated and qz[0] != 0 and !parsing_instruction and query_generation == request_generation and !g_det_busy and snap_len <= g_det_frame.len) {
                 const now = nowNs();
                 if (g_detect_ms == 0 or g_last_det_ns == 0 or (now -% g_last_det_ns) >= g_detect_ms * 1_000_000) {
-                    @memcpy(g_det_frame[0..sl], g_snap[0..sl]);
-                    g_det_w = sw;
-                    g_det_h = sh;
+                    @memcpy(g_det_frame[0..snap_len], g_snap[0..snap_len]);
+                    g_det_w = snap_w;
+                    g_det_h = snap_h;
                     g_det_qz = qz;
                     g_det_req +%= 1;
                     g_det_busy = true;
                     g_det_submit_gen = gen;
-                    g_det_submit_time_ns = g_frame_time_ns;
+                    g_det_submit_query_gen = query_generation;
+                    g_det_submit_time_ns = snap_time_ns;
                     g_last_det_ns = now;
                 }
             }
             g_det_mutex.unlock();
 
-            const tt0 = if (g_profile) nowNs() else 0;
-            trackStep(g_snap[0..sl], sw, sh);
-            if (g_profile) profileTick(nowNs() - tt0, g_n_vt, 0);
-
-            render(g_snap[0..sl], sw, sh, std.mem.sliceTo(&qz, 0), input[0..input_len], action, refreshing);
+            render(g_snap[0..snap_len], snap_w, snap_h, std.mem.sliceTo(&qz, 0), input[0..input_len], action, refreshing);
+            dispatchPendingInstruction();
         }
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }

@@ -1,6 +1,8 @@
 const std = @import("std");
 
 const TIOCGWINSZ: c_ulong = 0x40087468;
+// sys/ioctl.h: #define TIOCSTI _IOW('t', 114, char) -> simulate terminal input.
+const TIOCSTI: c_ulong = 0x80017472;
 extern "c" fn ioctl(fd: c_int, request: c_ulong, ...) c_int;
 extern "c" fn isatty(fd: c_int) c_int;
 extern "c" fn open(path: [*:0]const u8, oflag: c_int, ...) c_int;
@@ -13,6 +15,19 @@ pub fn isTty(fd: c_int) bool {
 pub fn openTty() ?c_int {
     const fd = open("/dev/tty", O_RDWR);
     return if (fd >= 0) fd else null;
+}
+
+/// Push `bytes` into the terminal's input queue (`TIOCSTI`) so the shell sees
+/// them as typed input after this process exits. Call this only once raw mode
+/// has been restored (post-`leave`). Returns false if nothing could be injected.
+pub fn injectInput(fd: c_int, bytes: []const u8) bool {
+    if (fd < 0 or bytes.len == 0) return false;
+    var any = false;
+    for (bytes) |b| {
+        var ch: u8 = b;
+        if (ioctl(fd, TIOCSTI, @as(*anyopaque, @ptrCast(&ch))) == 0) any = true else return any;
+    }
+    return any;
 }
 
 pub const winsize = extern struct { row: u16, col: u16, xpixel: u16, ypixel: u16 };
@@ -201,6 +216,12 @@ pub const Terminal = struct {
                     'B' => .down,
                     'C' => .right,
                     'D' => .left,
+                    'u', '~' => enter_key: {
+                        var end: usize = 2;
+                        while (end < f and std.ascii.isDigit(s[end])) : (end += 1) {}
+                        const code = std.fmt.parseInt(u32, s[2..end], 10) catch 0;
+                        break :enter_key if (code == 13 or code == 57414) Key.enter else Key.ignore;
+                    },
                     else => Key.ignore, // home/end/pgup/… : consume, don't quit
                 };
             }
@@ -212,6 +233,7 @@ pub const Terminal = struct {
                     'B' => .down,
                     'C' => .right,
                     'D' => .left,
+                    'M' => .enter,
                     else => Key.ignore,
                 };
             }

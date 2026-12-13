@@ -1,9 +1,5 @@
-//! benchmark.zig — GLiDE-2B decision harness.
-//!
-//! Two things in one run:
-//!   1. per-pass timing for the prompt shapes the cascade uses (noul / choice),
-//!   2. the full 4-stage cascade over a set of questions (with diagnostics).
-//!
+//! benchmark.zig — GLiDE-2B decision harness for timing and cascading questions to decide best fit command
+//! TODO
 const std = @import("std");
 const a = @import("agents");
 const cascade = @import("cascade.zig");
@@ -40,8 +36,6 @@ fn readAll(alloc: std.mem.Allocator, path: []const u8) ![]u8 {
     return buf[0..total];
 }
 
-// --- synthetic prompts for the timing half ---------------------------------
-
 fn buildChoice(al: std.mem.Allocator, state: []const u8, n: usize, desc_len: usize) ![:0]u8 {
     var b: std.ArrayList(u8) = .empty;
     try b.appendSlice(al, "{\"state\":\"");
@@ -77,8 +71,6 @@ fn timePass(m: Handle, req: [*:0]const u8, label: []const u8, reps: usize) void 
 
 const bench_state = "list all dirs including hidden ones in a list format";
 
-// --- the cascade half -------------------------------------------------------
-
 const questions = [_][]const u8{
     "adjust ability permissions",
     "set the ACL for a file",
@@ -87,7 +79,7 @@ const questions = [_][]const u8{
     "kill a hung process",
     "show the latest system log entries",
     "what does ar do?",
-};
+}; //FIXME just some example questions mimicking user intents
 
 pub fn main() !void {
     const gpa = std.heap.page_allocator;
@@ -109,24 +101,24 @@ pub fn main() !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     const ar = arena_state.allocator();
 
-    // 1) per-pass timing
     std.debug.print("\n== per-pass timing ==\n", .{});
     const noul = try buildNoul(ar, bench_state);
     timePass(mm, noul.ptr, "noul (~110 tok)", 5);
     const c5 = try buildChoice(ar, bench_state, 5, 96);
-    timePass(mm, c5.ptr, "choice 5 opt", 5);
+    timePass(mm, c5.ptr, "choice 5 opt @96", 5);
     const c24 = try buildChoice(ar, bench_state, 24, 96);
-    timePass(mm, c24.ptr, "choice 24 opt", 5);
+    timePass(mm, c24.ptr, "choice 24 opt @96", 5);
+    const c24s = try buildChoice(ar, bench_state, 24, 40);
+    timePass(mm, c24s.ptr, "choice 24 opt @40", 5);
     const c30 = try buildChoice(ar, bench_state, 30, 96);
-    timePass(mm, c30.ptr, "choice 30 opt", 3);
+    timePass(mm, c30.ptr, "choice 30 opt @96", 3);
 
-    // 2) full cascade
     std.debug.print("\n== cascade ==\n", .{});
     for (questions) |q| {
         _ = arena_state.reset(.retain_capacity);
         var buf: std.ArrayList(u8) = .empty;
         std.debug.print("Q: {s}\n", .{q});
-        _ = cascade.ask(mm, db, q, true, &buf, ar) catch |err| {
+        _ = cascade.ask(mm, db, q, true, &buf, ar, null) catch |err| {
             std.debug.print("  ERR {s}\n\n", .{@errorName(err)});
             continue;
         };

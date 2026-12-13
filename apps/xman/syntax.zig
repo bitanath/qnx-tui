@@ -18,6 +18,11 @@ const C_OP = dsl.rgb(0x89, 0xdd, 0xff, 0xff);
 const C_LIT = dsl.rgb(0xff, 0x9e, 0x64, 0xff);
 const C_HEAD = dsl.rgb(0xff, 0xd7, 0xa8, 0xff);
 const C_BAR = dsl.rgb(0x4a, 0x4a, 0x4a, 0xff);
+const C_MD_BOLD = dsl.rgb(0xff, 0xc6, 0x70, 0xff);
+const C_MD_ITALIC = dsl.rgb(0xc7, 0x92, 0xea, 0xff);
+const C_MD_BOLD_ITALIC = dsl.rgb(0x82, 0xaa, 0xff, 0xff);
+const C_MD_STRIKE = dsl.rgb(0xe0, 0x6c, 0x75, 0xff);
+const C_MD_LINK = dsl.rgb(0x89, 0xdd, 0xff, 0xff);
 
 pub const Lang = enum {
     c,
@@ -393,45 +398,208 @@ fn tokenize(arena: std.mem.Allocator, c: Cfg, ln: []const u8, st: *State, runs: 
 }
 
 // --- inline (shared by markdown source + rendered markdown) ----------------
-pub fn inlineMd(arena: std.mem.Allocator, s: []const u8, base: dsl.Color, runs: *std.ArrayList(Run)) !void {
+const InlineStyle = struct { fg: dsl.Color, attrs: u32 = 0 };
+const InlineKind = enum { bold, italic, strike };
+const MAX_INLINE_DEPTH = 12;
+
+fn isEscaped(s: []const u8, at: usize) bool {
+    var slashes: usize = 0;
+    var i = at;
+    while (i > 0 and s[i - 1] == '\\') : (i -= 1) slashes += 1;
+    return slashes % 2 != 0;
+}
+
+fn isWordByte(ch: u8) bool {
+    return std.ascii.isAlphanumeric(ch) or ch == '_';
+}
+
+fn canOpen(s: []const u8, at: usize, delim: []const u8) bool {
+    if (at + delim.len >= s.len or isEscaped(s, at)) return false;
+    if (std.ascii.isWhitespace(s[at + delim.len])) return false;
+    if (delim[0] == '_' and at > 0 and isWordByte(s[at - 1])) return false;
+    return true;
+}
+
+fn canClose(s: []const u8, at: usize, delim: []const u8) bool {
+    if (at == 0 or isEscaped(s, at)) return false;
+    if (std.ascii.isWhitespace(s[at - 1])) return false;
+    if (delim[0] == '_' and at + delim.len < s.len and isWordByte(s[at + delim.len])) return false;
+    //FIXME A single star/underscore must not consume one character from a longer strong/emphasis run.
+    if (delim.len == 1) {
+        if (s[at - 1] == delim[0] or (at + 1 < s.len and s[at + 1] == delim[0])) return false;
+    }
+    return true;
+}
+
+fn closingDelimiter(s: []const u8, from: usize, delim: []const u8) ?usize {
+    if (from >= s.len) return null;
+    var search = from;
+    while (std.mem.indexOfPos(u8, s, search, delim)) |at| {
+        if (canClose(s, at, delim)) return at;
+        search = at + 1;
+    }
+    return null;
+}
+
+fn closingBackticks(s: []const u8, from: usize, count: usize) ?usize {
+    var search = from;
+    while (std.mem.indexOfScalarPos(u8, s, search, '`')) |at| {
+        if (isEscaped(s, at)) {
+            search = at + 1;
+            continue;
+        }
+        var end = at + 1;
+        while (end < s.len and s[end] == '`') : (end += 1) {}
+        if (end - at == count) return at;
+        search = end;
+    }
+    return null;
+}
+
+fn styleFor(parent: InlineStyle, kind: InlineKind) InlineStyle {
+    const attrs = parent.attrs | switch (kind) {
+        .bold => dsl.Attr.bold,
+        .italic => dsl.Attr.italic,
+        .strike => dsl.Attr.strikethrough,
+    };
+    const fg = if ((attrs & dsl.Attr.bold != 0) and (attrs & dsl.Attr.italic != 0)) C_MD_BOLD_ITALIC else switch (kind) {
+        .bold => C_MD_BOLD,
+        .italic => C_MD_ITALIC,
+        .strike => C_MD_STRIKE,
+    };
+    return .{ .fg = fg, .attrs = attrs };
+}
+
+fn inlineStyled(arena: std.mem.Allocator, s: []const u8, style: InlineStyle, runs: *std.ArrayList(Run), depth: usize) anyerror!void {
+    if (depth >= MAX_INLINE_DEPTH) {
+        try add(arena, runs, s, style.fg, style.attrs);
+        return;
+    }
+
     var i: usize = 0;
-    var start: usize = 0;
+    var plain_start: usize = 0;
     while (i < s.len) {
-        const ch = s[i];
-        if (ch == '`') {
-            if (std.mem.indexOfScalar(u8, s[i + 1 ..], '`')) |p| {
-                try add(arena, runs, s[start..i], base, 0);
-                try add(arena, runs, s[i .. i + 1 + p + 1], C_STR, 0);
-                i += p + 2;
-                start = i;
+        if (s[i] == '`' and !isEscaped(s, i)) {
+            var ticks: usize = 1;
+            while (i + ticks < s.len and s[i + ticks] == '`') : (ticks += 1) {}
+            if (closingBackticks(s, i + ticks, ticks)) |close| {
+                try add(arena, runs, s[plain_start..i], style.fg, style.attrs);
+                try add(arena, runs, s[i + ticks .. close], C_STR, style.attrs);
+                i = close + ticks;
+                plain_start = i;
                 continue;
             }
-        } else if (ch == '*' and i + 1 < s.len and s[i + 1] == '*') {
-            if (std.mem.indexOf(u8, s[i + 2 ..], "**")) |p| {
-                try add(arena, runs, s[start..i], base, 0);
-                try add(arena, runs, s[i .. i + 2 + p + 2], C_TXT, dsl.Attr.bold);
-                i += p + 4;
-                start = i;
-                continue;
-            }
-        } else if (ch == '[') {
-            if (std.mem.indexOfScalar(u8, s[i + 1 ..], ']')) |e| {
-                const close = i + 1 + e;
+        }
+
+        // FIXME Render links as a colored underlined label followed by its visible target instead of Markdown brackets and parentheses
+        if (s[i] == '[' and !isEscaped(s, i)) {
+            if (std.mem.indexOfScalarPos(u8, s, i + 1, ']')) |close| {
                 if (close + 1 < s.len and s[close + 1] == '(') {
-                    if (std.mem.indexOfScalar(u8, s[close + 2 ..], ')')) |r| {
-                        const end = close + 2 + r + 1;
-                        try add(arena, runs, s[start..i], base, 0);
-                        try add(arena, runs, s[i..end], C_OP, dsl.Attr.underline);
-                        i = end;
-                        start = i;
+                    var nest: usize = 0;
+                    var p = close + 2;
+                    while (p < s.len) : (p += 1) {
+                        if (s[p] == '(' and !isEscaped(s, p)) nest += 1 else if (s[p] == ')' and !isEscaped(s, p)) {
+                            if (nest == 0) break;
+                            nest -= 1;
+                        }
+                    }
+                    if (p < s.len) {
+                        try add(arena, runs, s[plain_start..i], style.fg, style.attrs);
+                        try inlineStyled(arena, s[i + 1 .. close], .{ .fg = C_MD_LINK, .attrs = style.attrs | dsl.Attr.underline }, runs, depth + 1);
+                        const url = std.mem.trim(u8, s[close + 2 .. p], " \t");
+                        if (url.len != 0) {
+                            try add(arena, runs, " (", style.fg, style.attrs);
+                            try add(arena, runs, url, C_MD_LINK, style.attrs | dsl.Attr.underline);
+                            try add(arena, runs, ")", style.fg, style.attrs);
+                        }
+                        i = p + 1;
+                        plain_start = i;
                         continue;
                     }
                 }
             }
         }
+
+        var delim: []const u8 = "";
+        var kind: InlineKind = .italic;
+        var combined = false;
+        if (std.mem.startsWith(u8, s[i..], "***") or std.mem.startsWith(u8, s[i..], "___")) {
+            delim = s[i .. i + 3];
+            kind = .bold;
+            combined = true;
+        } else if (std.mem.startsWith(u8, s[i..], "**") or std.mem.startsWith(u8, s[i..], "__")) {
+            delim = s[i .. i + 2];
+            kind = .bold;
+        } else if (std.mem.startsWith(u8, s[i..], "~~")) {
+            delim = "~~";
+            kind = .strike;
+        } else if (s[i] == '*' or s[i] == '_') {
+            delim = s[i .. i + 1];
+            kind = .italic;
+        }
+
+        if (delim.len != 0 and canOpen(s, i, delim)) {
+            if (closingDelimiter(s, i + delim.len, delim)) |close| {
+                const inner = s[i + delim.len .. close];
+                if (inner.len != 0) {
+                    try add(arena, runs, s[plain_start..i], style.fg, style.attrs);
+                    var nested = styleFor(style, kind);
+                    if (combined) {
+                        nested.attrs |= dsl.Attr.italic;
+                        nested.fg = C_MD_BOLD_ITALIC;
+                    }
+                    try inlineStyled(arena, inner, nested, runs, depth + 1);
+                    i = close + delim.len;
+                    plain_start = i;
+                    continue;
+                }
+            }
+        }
         i += 1;
     }
-    try add(arena, runs, s[start..], base, 0);
+    try add(arena, runs, s[plain_start..], style.fg, style.attrs);
+}
+
+pub fn inlineMd(arena: std.mem.Allocator, s: []const u8, base: dsl.Color, runs: *std.ArrayList(Run)) !void {
+    try inlineStyled(arena, s, .{ .fg = base }, runs, 0);
+}
+
+fn findRun(runs: []const Run, text: []const u8) ?Run {
+    for (runs) |run| if (std.mem.eql(u8, run.bytes, text)) return run;
+    return null;
+}
+
+test "inline Markdown renders emphasis, strike, code, links, and nesting" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var runs: std.ArrayList(Run) = .empty;
+    const source = "**bold** __also bold__ *italic* _also italic_ ~~strike~~ ***bold italic*** **outer _nested italic_** `code` [docs](https://example.com) snake_case";
+    try inlineMd(a, source, C_TXT, &runs);
+
+    var rendered: std.ArrayList(u8) = .empty;
+    for (runs.items) |run| try rendered.appendSlice(a, run.bytes);
+    try std.testing.expectEqualStrings("bold also bold italic also italic strike bold italic outer nested italic code docs (https://example.com) snake_case", rendered.items);
+
+    const bold = findRun(runs.items, "bold").?;
+    try std.testing.expectEqual(C_MD_BOLD, bold.fg);
+    try std.testing.expect(bold.attrs & dsl.Attr.bold != 0);
+    const italic = findRun(runs.items, "italic").?;
+    try std.testing.expectEqual(C_MD_ITALIC, italic.fg);
+    try std.testing.expect(italic.attrs & dsl.Attr.italic != 0);
+    const strike = findRun(runs.items, "strike").?;
+    try std.testing.expectEqual(C_MD_STRIKE, strike.fg);
+    try std.testing.expect(strike.attrs & dsl.Attr.strikethrough != 0);
+    const both = findRun(runs.items, "bold italic").?;
+    try std.testing.expectEqual(C_MD_BOLD_ITALIC, both.fg);
+    try std.testing.expect(both.attrs & (dsl.Attr.bold | dsl.Attr.italic) == (dsl.Attr.bold | dsl.Attr.italic));
+    const nested = findRun(runs.items, "nested italic").?;
+    try std.testing.expectEqual(C_MD_BOLD_ITALIC, nested.fg);
+    try std.testing.expect(nested.attrs & (dsl.Attr.bold | dsl.Attr.italic) == (dsl.Attr.bold | dsl.Attr.italic));
+    try std.testing.expectEqual(C_STR, findRun(runs.items, "code").?.fg);
+    const link = findRun(runs.items, "docs").?;
+    try std.testing.expectEqual(C_MD_LINK, link.fg);
+    try std.testing.expect(link.attrs & dsl.Attr.underline != 0);
 }
 
 fn isRule(t: []const u8) bool {
@@ -475,7 +643,7 @@ fn mdLine(arena: std.mem.Allocator, ln: []const u8, runs: *std.ArrayList(Run)) !
 
 fn rstLine(arena: std.mem.Allocator, ln: []const u8, runs: *std.ArrayList(Run)) !void {
     const t = std.mem.trimStart(u8, ln, " ");
-    // directive or comment:  .. name::  /  .. comment
+    //TODO directive or comment:  .. name::  /  .. comment
     if (std.mem.startsWith(u8, t, "..")) {
         if (std.mem.indexOf(u8, t, "::")) |p| {
             try add(arena, runs, ln[0 .. (ln.len - t.len) + p + 2], C_KW, dsl.Attr.bold);
@@ -485,7 +653,6 @@ fn rstLine(arena: std.mem.Allocator, ln: []const u8, runs: *std.ArrayList(Run)) 
         try add(arena, runs, ln, C_COM, 0);
         return;
     }
-    // inline literals ``x`` and roles :name:
     try inlineRst(arena, ln, runs);
 }
 

@@ -21,6 +21,7 @@ pub const Attr = struct {
     pub const dim: u32 = 2;
     pub const italic: u32 = 4;
     pub const underline: u32 = 8;
+    pub const strikethrough: u32 = 128;
     pub const base_mask: u32 = 0xff;
 };
 

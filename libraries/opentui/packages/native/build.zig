@@ -230,7 +230,7 @@ fn addImageShim(b: *std.Build, module: *std.Build.Module, target: std.Build.Reso
     // The reads are in range, but the pre-array pointer trips C bounds
     // instrumentation. Disable only `bounds` for this translation unit;
     // pointer-overflow, alignment, and other sanitizers remain enabled. This
-    // is separate from our coefficient-copy alignment patch. See vendor/stb/README.md.
+    // is separate from our coefficient-copy alignment patch. See "Vendored third-party libraries" in the repository README.rst.
     const resize_flags: []const []const u8 = switch (target.result.os.tag) {
         .macos => &.{ "-std=c99", "-ffp-contract=off", "-fvisibility=hidden", "-fno-sanitize=bounds", "-isysroot", macos_sdk_path.? },
         else => &.{ "-std=c99", "-ffp-contract=off", "-fvisibility=hidden", "-fno-sanitize=bounds" },
@@ -398,7 +398,7 @@ fn addVideoDependencies(b: *std.Build, module: *std.Build.Module, target: std.Bu
     if (!std.mem.endsWith(u8, marker, "-zig-" ++ builtin.zig_version_string)) {
         if (require_video) {
             std.debug.print(
-                "error: FFmpeg for {s} at {s} is missing or built by another Zig version.\nRun `bun scripts/build-ffmpeg.ts --target={s}` in packages/native (see src/vendor/ffmpeg/README.md).\n",
+                "error: FFmpeg for {s} at {s} is missing or built by another Zig version.\nRun `bun scripts/build-ffmpeg.ts --target={s}` in packages/native (see the FFmpeg section of the repository README.rst).\n",
                 .{ target_name, prefix, target_name },
             );
             std.process.exit(1);

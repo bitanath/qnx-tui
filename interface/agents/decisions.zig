@@ -144,6 +144,14 @@ fn fmtGlideBuf(b: *std.array_list.AlignedManaged(u8, null), key: []const u8, des
     }
 }
 
+/// Append a 1-based option label as a number (GLiDE supports up to 255 options,
+/// far more than the 26 letters A-Z, so labels are numeric).
+fn appendNum(b: *std.array_list.AlignedManaged(u8, null), v: usize) !void {
+    var tmp: [20]u8 = undefined;
+    const s = std.fmt.bufPrint(&tmp, "{d}", .{v}) catch return;
+    try b.appendSlice(s);
+}
+
 //FIXME KnowLine always renders "<key>: <desc>"
 fn fmtKeyDescBuf(b: *std.array_list.AlignedManaged(u8, null), key: []const u8, desc: []const u8) !void {
     const k = std.mem.trim(u8, key, " \t\r\n");

@@ -56,7 +56,9 @@ pub const Spinner = struct {
     thread: ?std.Thread = null,
     stop_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
-    const frames = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+    // ASCII only: the terminal (st) renders with DejaVuSansMono, which has no
+    // Braille block, so Braille frames come out as missing-glyph boxes.
+    const frames = [_][]const u8{ "|", "/", "-", "\\" };
 
     fn run(self: *Spinner) void {
         var i: usize = 0;

@@ -270,7 +270,7 @@ def validate_gguf(path):
 # --------------------------------------------------------------------------- falcon
 def falcon(argv):
     if argv and argv[0] == "--validate":
-        validate_gguf(Path(argv[1]) if len(argv) > 1 else HERE / "Falcon-Perception-0.6B-Q5_K_M.gguf")
+        validate_gguf(Path(argv[1]) if len(argv) > 1 else HERE / "Falcon-Perception-0.6B-F16.gguf")
         return
     positional = [a for a in argv if not a.startswith("--")]
     st = Path(positional[0]) if positional else HERE / "Falcon-Perception-0.6B.safetensors"

@@ -11,4 +11,8 @@ venv/
 .fixtures/
 nanotrack/
 fixtures/*.png
+fixtures/**/*.png
+fixtures/**/*.ppm
+fixtures/**/
 __pycache__
+.cache
