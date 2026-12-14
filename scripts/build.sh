@@ -47,7 +47,8 @@ Cleans everything it generated last time, then:
   4. compiles the Zig objects for aarch64-other    -> interface/build/obj
   5. qcc-links them inside the qnx-qsc container   -> interface/build/bin
   6. appends each GGUF + ELTHBLOB trailer          -> self-contained executables
-  7. removes what only the build needed
+  7. cross-builds st (guest terminal) + patches    -> interface/build/bin/st_aarch64le
+  8. removes what only the build needed
 
 Zig has no QNX OS tag, so it emits generic-ELF objects and qcc does the final link.
 
@@ -106,8 +107,8 @@ fi
   "$ROOT/python/venv/bin/pip" install -q -r "$ROOT/python/requirements.txt"
 }
 
-step 1/8 "clean: removing whatever a previous build generated"
-rm -rf "$B/obj" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
+step 1/9 "clean: removing whatever a previous build generated"
+rm -rf "$B/obj" "$B/st-src" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
 for n in "${APP_NAMES[@]}"; do rm -rf "$B/$n"; done
 mkdir -p "$B" "$B/obj" "$B/bin"
 rm -f "$B/bin/qnx-tui_$ARCH" "$B/bin/qnx-tui_selftest_$ARCH"
@@ -117,7 +118,7 @@ for n in "${APPS[@]}"; do
   echo "   app $n model: $(app_model "$n")"
 done
 
-step 2/8 "provision the QNX-patched Zig std -> libraries/zig-lib"
+step 2/9 "provision the QNX-patched Zig std -> libraries/zig-lib"
 STD_DIR="$(zig env | sed -n 's/.*\.std_dir = "\([^"]*\)".*/\1/p')"
 if [ -z "$STD_DIR" ] || [ ! -d "$STD_DIR" ]; then
   echo "error: could not locate the installed Zig std dir (set ZIG_STD_DIR)" >&2
@@ -128,7 +129,7 @@ rm -f "$ZLIB/.DS_Store"
 ( cd "$ZLIB" && patch -p1 --quiet < "$ROOT/zig-qnx.patch" )
 echo "   $(grep -c '^@@' "$ROOT/zig-qnx.patch") hunks applied"
 
-step 3/8 "transpile the views -> interface/build/<app>/"
+step 3/9 "transpile the views -> interface/build/<app>/"
 zig build-exe -femit-bin="$B/transpile-ui" -Mroot="$ROOT/interface/app/transpiler.zig"
 for n in "${APPS[@]}"; do
   mkdir -p "$B/$n"
@@ -145,7 +146,7 @@ fi
 rm -f "$B/transpile-ui" "$B/transpile-ui.o"
 ls -1 "$B"/*/*.zig 2>/dev/null | sed 's|.*/interface/build/|   |' || true
 
-step 4/8 "build OpenTUI's Unicode tables"
+step 4/9 "build OpenTUI's Unicode tables"
 zig build-exe -fllvm \
   --dep build_config --dep config.zig --dep storage.zig --dep types.zig \
   -Mroot="$U/src/generate.zig" \
@@ -208,7 +209,7 @@ zig_obj() { # zig_obj <root> <out.o> [extra zig args...]
     -femit-bin="$out"
 }
 
-step 5/8 "compile the Zig objects"
+step 5/9 "compile the Zig objects"
 echo "   kernels: -mcpu=$MCPU (dotprod/i8mm/fullfp16 gate the GEMM paths)"
 
 for n in "${APPS[@]}"; do
@@ -254,7 +255,7 @@ done
 ls -l "$B/obj"/*.o | awk '{printf "   %8.1f KB  %s\n", $5/1024, $9}'
 
 ensure_host
-step 6/8 "qcc link (Yoga + shims + qcc) inside qnx-qsc"
+step 6/9 "qcc link (Yoga + shims + qcc) inside qnx-qsc"
 CB="$(hostpath "$B")"
 CROOT="$(hostpath "$ROOT")"
 UI_BINS=""
@@ -293,7 +294,7 @@ docker exec qnx-qsc bash -c "
   file '$CB/bin/'*_$ARCH | sed 's/^/   /'
 "
 
-step 7/8 "bake the GGUFs into the executables"
+step 7/9 "bake the GGUFs into the executables"
 bake() { # bake <bin-name> <gguf-basename>
   local bin="$B/bin/$1_$ARCH" gguf="$ROOT/$2"
   require_model "$2"
@@ -388,7 +389,58 @@ for n in "${APPS[@]}"; do
   fi
 done
 
-step 8/8 "clean up what only the build needed"
+step 8/9 "build st (QNX simple-terminal) + patches (inside qnx-qsc)"
+# The guest terminal that runs xman, built here so the repo owns it. A disposable
+# copy of the vendored pristine source (libraries/simple-terminal) gets the repo
+# patches, then is cross-compiled in qnx-qsc; the binary lands in
+# interface/build/bin/st_aarch64le, which tests/desktop.sh prefers.
+ST_SRC="$B/st-src"
+rm -rf "$ST_SRC"
+cp -R "$ROOT/libraries/simple-terminal" "$ST_SRC"
+( cd "$ST_SRC" \
+  && patch -p1 --quiet < "$ROOT/st-truecolor.patch" \
+  && patch -p1 --quiet < "$ROOT/st-link-order.patch" )
+
+# st links cairo/fontconfig/freetype/pixman. Reuse an existing staged root by
+# default; set QNX_ST_STAGE to point at another, or QNX_ST_CHAIN_SRC at a desktop
+# apps-src tree to build the chain from the SDP port makefiles first.
+ST_STAGE="${QNX_ST_STAGE:-}"
+if [ -z "$ST_STAGE" ] && [ -f "${QNX_ROOT:-$HOME/.qnx/qnx-env}/desktop-build/apps-root/aarch64le/usr/lib/libcairo.so" ]; then
+  ST_STAGE="${QNX_ROOT:-$HOME/.qnx/qnx-env}/desktop-build/apps-root"
+fi
+if [ -z "$ST_STAGE" ]; then
+  ST_CHAIN="${QNX_ST_CHAIN_SRC:-}"
+  [ -n "$ST_CHAIN" ] || die "no cairo chain for st: set QNX_ST_STAGE to a staged root or QNX_ST_CHAIN_SRC to an apps-src tree"
+  ST_STAGE="$B/st-stage"
+  ST_CHAIN_C="$(hostpath "$ST_CHAIN")"
+  ST_STAGE_C="$(hostpath "$ST_STAGE")"
+  echo "   building the st cairo chain from $ST_CHAIN -> $ST_STAGE"
+  docker exec qnx-qsc bash -c "
+    set -e
+    source '$SDP_C/qnxsdp-env.sh' >/dev/null 2>&1
+    cd '$ST_CHAIN_C'
+    export INSTALL_ROOT='$ST_STAGE_C' JLEVEL=6
+    make -C build-files/ports/libiconv   install PREFIX=/usr QNX_PROJECT_ROOT='$ST_CHAIN_C/libiconv-1.18'
+    make -C build-files/ports/pixman     install PREFIX=/usr QNX_PROJECT_ROOT='$ST_CHAIN_C/pixman'
+    make -C build-files/ports/freetype   install PREFIX=/usr QNX_PROJECT_ROOT='$ST_CHAIN_C/freetype'
+    make -C build-files/ports/fontconfig install PREFIX=/usr QNX_PROJECT_ROOT='$ST_CHAIN_C/fontconfig'
+    sed -i 's/-Dglib=enabled/-Dglib=disabled/; s/-Dpng=enabled/-Dpng=disabled/' build-files/ports/cairo/common.mk
+    BUILD_TEST=disabled make -C build-files/ports/cairo install PREFIX=/usr QNX_PROJECT_ROOT='$ST_CHAIN_C/cairo'
+  "
+fi
+ST_STAGE_C="$(hostpath "$ST_STAGE")"
+ST_SRC_C="$(hostpath "$ST_SRC")"
+docker exec qnx-qsc bash -c "
+  set -e
+  source '$SDP_C/qnxsdp-env.sh' >/dev/null 2>&1
+  cd '$ST_SRC_C'
+  make clean >/dev/null 2>&1 || true
+  make st PLATFORM=aarch64le MY_STAGE='$ST_STAGE_C'
+  cp -f st '$CB/bin/st_$ARCH'
+  file '$CB/bin/st_$ARCH' | sed 's/^/   /'
+"
+
+step 9/9 "clean up what only the build needed"
 rm -rf "$B/obj" "$ZLIB" "$U/src/z_tables.zig"
 echo "   removed interface/build/obj, libraries/zig-lib, uucode tables"
 ls -l "$B/bin" | awk 'NR>1 {printf "   %8.1f KB  %s\n", $5/1024, $9}'

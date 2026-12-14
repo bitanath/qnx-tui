@@ -1,0 +1,16 @@
+diff --git a/config.mk b/config.mk
+index 0a1cf58..b083397 100644
+--- a/config.mk
++++ b/config.mk
+@@ -89,10 +89,10 @@ INCS = -I$(QNX_TARGET)/usr/include
+ ifdef MY_STAGE
+ INCS += -I$(MY_STAGE)/usr/include
+ endif
+-LIBS += -L$(QNX_TARGET)/$(PLATFORM)/usr/lib
+ ifdef MY_STAGE
+ LIBS += -L$(MY_STAGE)/$(PLATFORM)/usr/lib
+ endif
++LIBS += -L$(QNX_TARGET)/$(PLATFORM)/usr/lib
+ LIBS += -lpixman-1 -lfontconfig -lfreetype -ltermcap -lz
+ endif
+ endif

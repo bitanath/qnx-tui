@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shiplist>
+    <id>com.qnx.${baselineId}.osr.simpleterminal</id>
+    <version>1.0.0</version>
+    <name>SimpleTerminal</name>
+    <category>OSR</category>
+    <packageType>addon</packageType>
+    <description>Simple Terminal for QNX quick start</description>
+    <asset dest="${targetfolder}/[ARCH]/usr/bin/st"/>
+    <property key="product">Prebuilt Open Source Packages</property>
+    <property key="runtime">true</property>
+    <property key="f.subsystem">OSR</property>
+    <property key="f.swtype">N/A</property>
+</shiplist>

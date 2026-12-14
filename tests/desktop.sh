@@ -190,12 +190,19 @@ guest 'cat > /data/qnxgui/fonts/fonts.conf <<EOF
 EOF
 cp /data/qnxgui/fonts/fonts.conf /etc/fonts/fonts.conf'
 
-if [ -x "$APPSRC/simple-terminal/st" ]; then
-  $SCP "$APPSRC/simple-terminal/st" root@127.0.0.1:/data/qnxgui/st >/dev/null 2>&1
+# st: prefer the repo build (scripts/build.sh -> interface/build/bin/st_aarch64le),
+# fall back to the prebuilt desktop tree.
+ST_BIN="$SCRIPT_DIR/../interface/build/bin/st_aarch64le"
+[ -x "$ST_BIN" ] || ST_BIN="$APPSRC/simple-terminal/st"
+if [ -x "$ST_BIN" ]; then
+  $SCP "$ST_BIN" root@127.0.0.1:/data/qnxgui/st >/dev/null 2>&1
+  echo "    st: installed ($ST_BIN)"
 fi
 if ! guest 'test -s /data/qnxgui/terminfo/s/st-256color'; then
   guest_put "$SDPBIN/tic" /data/qnxgui/tic
-  $SCP "$APPSRC/simple-terminal/st.info" root@127.0.0.1:/data/qnxgui/st.info >/dev/null 2>&1
+  ST_INFO="$SCRIPT_DIR/../libraries/simple-terminal/st.info"
+  [ -f "$ST_INFO" ] || ST_INFO="$APPSRC/simple-terminal/st.info"
+  $SCP "$ST_INFO" root@127.0.0.1:/data/qnxgui/st.info >/dev/null 2>&1
   guest '
     export LD_LIBRARY_PATH=/proc/boot:/system/lib:/system/lib/dll
     chmod +x /data/qnxgui/tic

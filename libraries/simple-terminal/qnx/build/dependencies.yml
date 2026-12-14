@@ -1,0 +1,5 @@
+packages:
+- com.qnx.{baselineId}.osr.cairo.dev
+- com.qnx.{baselineId}.osr.cairo
+- com.qnx.{baselineId}.osr.pixman.dev
+- com.qnx.{baselineId}.osr.pixman

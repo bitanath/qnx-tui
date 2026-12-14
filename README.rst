@@ -1,50 +1,66 @@
 qnx-tui
 =======
 
-An interactive terminal framework for **QNX 8.0 aarch64le** that bakes in real GGUF based LLM intelligence for custom processing on the terminal. This unlocks **several opportunities** for QNX commands on resources and message passing that would otherwise need to be heuristically analysed.
+An interactive applications framework layer for **QNX 8.0** that bakes in real GGUF based VLM/LLM intelligence for custom image or text processing. This unlocks **several opportunities** for **Agentic QNX applications** that would otherwise need to heuristically analyse data. Our inference framework is QNX specific and CPU only but also CPU agnostic, so while we test on an qemu-aarch64 using QEMU, the code is written in Zig and can cross compile cpu architectures without many changes.
 
-We support both standard autoregressive LLMs and System One (pure decision) models in order for you to build your own apps on our framework, with a couple of ``examples provided in apps/``. Intelligence is baked in through GGML and our custom inference library using GGUF quantized models, licenses and attribution included.
+**AI Usage** While most of the code have been written using AI assistance all of this Readme and the Agents Instructions was written by humans.
 
-Use plain HTML with our own Zig DSL to build a declarative User Interface to use on the terminal or as an App.
+We support **both standard autoregressive LLMs and System One (pure decision) models** in order for you to build your own apps on our framework, with a couple of ``examples provided in apps/``. We use **deterministic AI** for one of our sample apps, which **prevents hallucination** by only using prefill on a **Qwen-3.5-2B model** with a trained decision head in **GLiDE** a system one model, thus keeping true to the spirit of QNX while also optimized to run as close to realtime no CPU.
+
+Use *plain HTML* with our own *Zig DSL* to build a *Declarative User Interface* to use on the terminal or as an App inside QNX. Use *Zig + qnx-patch* in order to patch the Zig stdlib for QNX compatibility. NOTE: Zig already mostly supports a QNX target using the ``-other`` we just add the ``.other`` case to almost every switch in the std. The only notable fixes are in ``rusage`` and ``timeval`` that basically now follows QNX timestamp reporting in int64 instead of int32.
 
 ✨ Originally built for the QNX Hackathon c.2026
 
+Hook up your agentic console
+-----------------------------
+Check out `AGENTS.md`_ for an agent overview on how to develop using the TUI framework. For the skills you can use `SKILLS.md`_ and add it to your favorite harness or console or directly provide the document to your agent. Currently we only support Qwen 3.5 and LFM 2.5/3 architectures for LLMs and Falcon Perception for VLM, and although more support is planned in the coming time but not committed to.
 
-Samples
--------
+Samples and How to Build
+-------------------------
 
-We build one interactive application to demonstrate the framework, running on QEMU on a Macbook Pro.
+We build two interactive applications, one for Textual Intelligence and one for Visual Intelligence the  to demonstrate the QNX framework, running on QEMU on a Macbook Pro.
 
-============  ========================================================================  ===================
-App           What it is                                                               Model
-============  ========================================================================  ===================
-``xman``      view text/documents; look up QNX commands (GLiDE select + LFM compose) GLiDE-2B + LFM3
-``cyclops``   Falcon Perception camera GUI: open-vocab detection + agentic actions     Falcon-Perception
-============  ========================================================================  ===================
+============  ========================================================================  =========================
+App           What it is                                                                 Model
+============  ========================================================================  =========================
+``xman``      look up QNX specific utilities neatly formatted in Markdown                 GLiDE-2B
+``cyclops``   Camera GUI with message passing alerts into ``slog2``                      Falcon-Perception-0.6B
+============  ========================================================================  ==========================
 
-``xman`` and ``cyclops`` do not overlap. ``xman`` is the terminal app for viewing text and documents and for looking up QNX commands; ``cyclops`` is the graphical camera app.
+``qnx-tui`` itself is just a framework. You can use it to build apps using the below components library. Check out `apps/`_ to view our built examples and `scripts/build.sh`_ and `tests/desktop.sh`_ to run our apps. Use `scripts/qemu.sh` in order to build QEMU from scratch, which is needed to develop on MacOS with Apple Hypervisor that allows for hardware acceleration.
 
-``qnx-tui`` itself is just a smoke test: it loads the baked model, runs one generation and exits. Each app showcases its own functionality.
+Build & run once QEMU is up
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   ./scripts/build.sh         # optionally --app cyclops or --app xman
+   ./tests/desktop.sh         # boot the GL desktop (VNC) with the binaries copied in
+   ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1
+   cyclops                       # then type an instruction
+   xman                           # then type an instruction
+
+``tests/desktop.sh`` calls ``apps/cyclops/install/install.sh`` and also copies the xman executable on every boot. This deploys the Cyclops icon and starts the virtual-camera ``sensor`` stack with XMan accessible from the terminal and Cyclops launchable from the desktop immediately.
 
 
 Component gallery
 -----------------
 
-Click a screenshot to view the declarative HTML source for that example. You can find more exampels in apps/examples
+Click a screenshot to view the declarative HTML source for that example. You can find more examples in `apps/examples`_ The DSL for the components can be inspected under `interface/components`_
 
-.. |box| image:: apps/examples/screenshots/box.png
-   :target: apps/examples/box.html
-   :alt: Box component example
+.. |directory-tree| image:: apps/examples/screenshots/directory-tree.png
+   :target: apps/examples/directory-tree.html
+   :alt: Directory Tree example
    :width: 180px
 
-.. |badge| image:: apps/examples/screenshots/badge.png
-   :target: apps/examples/badge.html
-   :alt: Badge component example
+.. |file-change| image:: apps/examples/screenshots/file-change.png
+   :target: apps/examples/file-change.html
+   :alt: File change example
    :width: 180px
 
-.. |alert| image:: apps/examples/screenshots/alert.png
-   :target: apps/examples/alert.html
-   :alt: Alert component example
+.. |bar-chart| image:: apps/examples/screenshots/bar-chart.png
+   :target: apps/examples/bar-chart.html
+   :alt: Bar Chart component example
    :width: 180px
 
 .. |chat-thread| image:: apps/examples/screenshots/chat-thread.png
@@ -72,437 +88,226 @@ Click a screenshot to view the declarative HTML source for that example. You can
    :alt: Dither radar chart example
    :width: 180px
 
-.. |progress-circle| image:: apps/examples/screenshots/progress-circle.png
-   :target: apps/examples/progress-circle.html
-   :alt: Progress circle example
+.. |line-chart| image:: apps/examples/screenshots/line-chart.png
+   :target: apps/examples/line-chart.html
+   :alt: Line Chart example
    :width: 180px
 
-|box| |badge| |alert| |chat-thread| |token-usage| |table| |heatmap| |radar| |progress-circle|
+.. |pie-chart| image:: apps/examples/screenshots/pie-chart.png
+   :target: apps/examples/pie-chart.html
+   :alt: Pie Chart example
+   :width: 180px
 
 
-cyclops — camera perception
----------------------------
++------------------+----------------+---------------+
 
-``cyclops`` is a **generic** open-vocabulary camera app for the QNX desktop: you type a freeform instruction in the window, it parses the intent, detects the object on the live feed, and either highlights it or writes an alert to **slog2**. It is a **camera** pipeline, not a video pipeline: frames arrive through the QNX Sensor Framework / Camera Library. Both models are baked into the one executable on the framework's custom inference library (SIMD + threads), in a QNX Screen window on the desktop (VNC).
+| |directory-tree| | |file-change|  | |bar-chart|   |
++------------------+----------------+---------------+
 
-The instruction maps to one action plus a query phrase:
+| |token-usage|    | |table|        | |heatmap|     |
++------------------+----------------+---------------+
 
-.. code-block:: text
+| |radar|          | |line-chart|   | |pie-chart|   |
++------------------+----------------+---------------+
 
-   "Alert me when you spot a bike"   -> action=alert,     query="bike"
-   "show me all cars"                -> action=highlight, query="cars"
-   "highlight the red bike"          -> action=highlight, query="red bike"
+We try to cover nearly all standard components available on `termcn.dev <https://www.termcn.dev>`_ for Ink or Opentui based TUIs. You can also create a new component if you are dissatisfied with these options, the detailed steps are available at `AGENTS.md <./AGENTS.md>`_
 
-Pipeline
+
+Actual Use Cases - Open Vocabulary Automotive Detection AND Open Vocabulary Developer Documentation
+------------------------------------------------------------------------------------------------------
+As described in the samples above, we use our framework to attempt to solve *two real hard problems* that are *specific to the usage of QNX OS*. These hard problems can be elucidated as follows:-
+
+* Easy to build tools like ``YOLO`` or ``man`` when detection surface is known, but much harder to frame an actual free text user intent as detection or retrieval problem
+   - Vocabulary is infinite and non injective, i.e. ``YOLO`` trained on ``**red cars**`` will fail on ``**red BMW**``
+   - Similarly textual intent is often imprecise i.e. ``list directories by size`` humanly would result in ``ls -lhS`` but AI might treat as ``du -h``
+* Small LLMs and VLMs (often around the 1B - 3B parameter mark) are especially good at solving these targeted but ambiguous problems
+* We target the **generic solution** over a specific solution, i.e. we believe a detector that identifies both *red BMW* and *crimson car* wins over a generic cars detector.
+
+To this end, and in a non-contrived manner we load our apps into QNX 8.0 with QNX Everywhere desktop that can be run over VNC on our patched QEMU with hardware acceleration demoing these products over a VNC instance.
+
+Cyclops
 ~~~~~~~~
 
+``cyclops`` is a **generic open-vocabulary camera app** for the QNX desktop. It is a **camera** pipeline in which frames arrive through the QNX Sensor Framework / Camera Library and **writes alerts to slog2** and **displays through a QNX Screen window** on the desktop (VNC).
+
+Some examples of freeform text inputs:
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+* Detect all cars -> Draws object detecton boxes with all cars marked
+* Show only red cars -> Draws object detecton boxes with only red cars marked
+* Highlight red BMW -> Draws object detecton boxes only around the red BMW
+* Alert me on bike in car lane -> Passes SLOG NOTICE to slog2 with Bike in Car Lane and Draws object detection box around the bike
+
+Execution Pipeline Diagram
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 .. code-block:: text
 
-   camera (external_camera / USB UVC) ─┐
-                                        ├─▶ QNX Sensor Framework ─▶ libcam ─▶ cyclops
-   virtual camera (file_camera MOV) ────┘                                          │
-                                                                                    ▼
-      typed instruction ─▶ LFM3-1.7B (parse JSON) ─▶ Falcon-Perception (detect) ─▶ Screen window
+   camera (external_camera / USB UVC) ──┐
+                                        ├─▶ QNX Sensor Framework ─▶ libcam ─▶ cyclops ────────────────┐
+   virtual camera (file_camera MOV) ─────┘                                                             │
+                                                                                                      ▼
+      typed instruction ─▶ LFM3-1.7B (parse JSON) ─▶ Falcon-Perception (detect) ─▶ Nano (tracker) ─▶ Screen window
                                                             └─▶ slog2 alert
 
-* Two models run in one process, both baked into the binary: **LFM3-1.7B-Q5_K_M** parses the instruction into ``{action, query, message}``; **Falcon-Perception-0.6B-F16** detects ``query`` (open vocabulary). A second blob can be overridden at runtime with ``$QNX_AGENT_MODEL_LFM`` / ``$QNX_AGENT_MODEL_FALCON``.
-* **F16 is the sole Falcon detector model.** Its full-precision weights match the torch reference on knife-edge, multi-object frames; the engine's batched GEMM makes it fast despite its size.
-* **Runaway-scan guard:** when the queried object is absent, Falcon-Perception can enter a degenerate "scan" — a dense sweep of near-identical boxes filling the whole step budget (the reference model does this too). Genuine detections end with a stop token (``<|end_of_text|>`` or ``<|end_of_query|>``, matching the official ``generate``); a scan never does, so ``detect`` drops a decode that does not conclude with a stop token. This keeps real single- and multi-object results while removing the spurious tens-of-boxes output.
-* **Input cap:** the detector is fed at most **448×256** (``cyclops_set_max_dim``), cutting image tokens from ~897 to ~465 (the O(L²) attention dominates a frame) for ~1.9×. The engine's own default stays 1024 (reference behavior); below ~448 the car detection degrades — the engine floors the shorter side at 256.
-* **Detection cadence:** detection runs on a **worker thread**, so the window keeps rendering at the camera rate while the ~1.8s detect runs off the main loop; a frame is dominated by the 0.6B model's dense GEMM + attention (~330 GMAC), which already runs at the CPU's f32 FMA ceiling (a single P-core sustains ~20 GMAC/s; the kernel matches it). The hot GEMM is 4-row × **2-token** register-blocked so each dequantized weight vector feeds two tokens (~10% over 1 token, bit-identical output); the image projector is a single batched GEMM, and Q/K RMSNorm+temporal/golden rope run as a parallel job. The single-token (decode) path also routes through the batched row-parallel GEMM. The engine's worker pool is a process-wide singleton, so the detector and the LFM parse are serialized by a lock.
-* **Clearing:** typing ``clear`` / ``remove boxes`` / ``clear tracking`` (or any instruction the LFM maps to ``action: "clear"``) stops detection and drops the boxes. ``clear`` is also the keyword fallback when the LFM parse is unavailable.
+The demo plays a video as a ``file_camera`` sensor unit. Real cameras are unit types in the sensor config (``external_camera`` / USB UVC); the demo uses a **virtual camera** — a ``file_camera`` sensor unit playing a **640x360 @ 24fps raw ``argb`` MOV** of some cars and a couple of bikes in the car lane.
 
-Box tracking (NanoTrack-V3)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**Video Attribution** : `pixabay.com (Various Photography) <https://pixabay.com/videos/car-highway-traffic-vehicle-2165/>`_
 
-A detection is ~1.8s old by the time it lands, so the boxes it returns are stale. Between detections, each box is kept glued to its object by a **NanoTrack-V3** Siamese CNN tracker implemented in ``interface/agents/vis.zig`` (this replaced an earlier lightweight NCC patch tracker, which drifted off-object on low-texture feeds):
 
-* **Model.** NanoTrack-V3 weights are exported from the SiamTrackers ONNX backbone+head into a compact ``NTRK`` program blob (``python/nanotrack/export.py``), baked into the executable as the ``nanotrack`` named blob (mandatory — the app exits if it fails to load). The Zig runtime is a small ONNX-graph interpreter (Conv/depthwise, HardSwish/HardSigmoid/Sigmoid/Exp, SE GAP/Gemm/Mul, MatMul correlation, Slice/Clip/Concat/Transpose/Reshape).
-* **Params.** template branch 127 input, search 255 input, head 15×15, stride 8, context 0.5, penalty_k 0.16, window_influence 0.46, lr 0.34.
-* **Per-frame flow.** Each box's template is seeded from the detection's anchor frame; every frame crops a search square, runs the search backbone + head, and regresses the box (size/ratio penalty + Hann window). Boxes are tagged with the **detection global time + tracker confidence** (e.g. ``35.6s 1.00``).
-* **Throughput.** int8/SDOT is on by default; the search backbone is batched across boxes for weight reuse (numerically exact, but neutral here); and normal tracking splits boxes across the tracker pool (one thread each) and joins them. Rendering posts the latest camera frame before tracking work starts. Color-qualified prompts catch up from the detector's source frame incrementally (at most one historical frame per rendered frame), outside the detector lock. Set ``CYCLOPS_PROFILE=1`` to log render-loop FPS, normal tracking time, and catch-up time separately. See the "NanoTrack-V3 tracker — fixtures, performance and parity" section for the measured ladder.
-* **Presentation.** Boxes whose tracker confidence is below ``CONF_MIN`` (0.5) are not painted; duplicate/drifted boxes are removed by non-max suppression (IoU 0.5); and the painted count never exceeds the detector's box count (a detection that returns 0 paints none). We never invent extra boxes.
-* ``CYCLOPS_INT8`` (default on) selects the int8/SDOT path; ``CYCLOPS_BATCH=1`` runs the batched backbone; ``CYCLOPS_PROFILE=1`` logs FPS, per-frame tracking time, and catch-up time every ~2s; ``CYCLOPS_DETECT_MS`` throttles the detection cadence; ``CYCLOPS_BOTH=1`` overlays the raw (stale) detector boxes; ``CYCLOPS_DUMP_SRC`` dumps anchor frames + boxes.
+Performance you should know about
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+The performance figures are recorded on a Macbook pro with Apple Silicon and are CPU only. Note for most cases we are competitive with the industry standard llama cpp despite running on QEMU with HVF rather than native. Also note that for detection we use Falcon Perception unquantized in FP16 precision while LFM is used mixed bit quantized Q5_K_M.
 
-Alerts
-~~~~~~
 
-When the action is ``alert`` and a detection for the current query returns at least one box, cyclops writes a **NOTICE (severity 4)** to the slog2 buffer set named ``cyclops``:
++-------------------+---------------------+----------------------+
+| Benchmark         | qnx-tui             | llama.cpp (CPU only) |
++===================+=====================+======================+
+| Falcon Perception | 0.5 fps             | 1.1 fps              |
++-------------------+---------------------+----------------------+
+| Qwen 3.5-4B       | 106 tok/s prefill    | 114 tok/s prefill     |
+|                   | 27.2 tok/s decode   | 29.3 tok/s decode    |
++-------------------+---------------------+----------------------+
+| LFM 2.6B          | 178.3 tok/s prefill  |  177.2 tok/s prefill  |
+|                   | 45.6 tok/s decode   | 57.4 tok/s decode    |
++-------------------+---------------------+----------------------+
+| LFM 1.7B          | 259.9 tok/s prefill  | 297.3 tok/s prefill   |
+|                   | 73.2 tok/s decode   | 84.4 tok/s decode    |
++-------------------+---------------------+----------------------+
+
+
+LFM 1.7B is a small language model that parses the user intent into alert/display/keywords to pass on to the detector. Since QNX is a real time OS we use Nano Tracker to track detected boxes in real-time (30 fps) while Falcon-Perception-0.6B (0.5 fps) runs in the background for the next detection.
+
+Downstream actions
+^^^^^^^^^^^^^^^^^^^
+The display highlights both single turn detections and continuous tracking but only for those boxes that have been asked for in free text.
+
+When the action is ``alert`` and a detection for the current query returns at least one box, cyclops writes a **NOTICE (severity 4)** to the slog2 buffer set named ``cyclops``.
+
+
+TODO: XMan
+~~~~~~~~~~~
+``xman`` is an **open-vocabulary man page terminal utility** for QNX specific utilities. It intelligently understands a user question and uses **deterministic AI** as a **System One model** and **is a Terminal Utility** which unlike Cyclops, XMan runs entirely in the terminal (``st`` over VNC, or ``SSH``) without a QNX Screen window with diagnostics to ``slog2``.
+
+NOTE: It works with both ``"quote escaped"`` and ``freeform`` command line parameters, with exceptions thrown for non quote escaped hash bang like characters like ``!`` etc that cannot be process as a system argv. Only the top alias is taken for a parameter for example if ``-s`` and ``-S`` do the same thing then ``-s`` is always returned.
+
+Some examples of freeform text inputs to xman
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+* ``xman "How do I list hidden directories and files?"`` -> Outputs a neatly formatted man page for ``ls -al``
+* ``xman how to livestream monitor system logs`` -> Outputs a neatly formatted man page for ``slog2info -w``
+* ``xman long.csv`` -> Paginated and Formatted markdown table with the csv contents
+* ``xman example.pdf`` -> Text content of the pdf, paginated by the document pages
+
+Execution Pipeline Diagram
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. code-block:: text
 
-   cyclops: instruction -> alert "car"
-   cyclops: "car" detected (16) — Car detected.
+   xman FILE (text · code · markdown) ──────┐
+                                            │
+   xman FILE.csv · .tsv ────────────────────┤─▶ classify ─▶ syntax highlight ─▶ pager ─▶ st / SSH
+   xman FILE (.docx .pptx .xlsx .odt .epub ─┤           ├─▶ table_format ──────────▶ pager
+        .pdf .rtf) ─────────────────────────┘           └─▶ extract text ─▶ Markdown ─▶ pager
 
-The ``— <message>`` part is the ``message`` field the LFM parser returns (e.g. "Car detected."). There is **no popup, sound, or dialog** — the only on-screen effect is the HUD header switching to ``ALERT: <query>``; everything else is the slog line. The alert is **latched**: it fires once per appearance, stays silent while the object keeps being detected, and re-arms when a detection returns 0 (object gone) or on any new instruction. The parser chooses ``alert`` from notify/watch phrasing (*alert / notify / watch / tell me when*); other phrasings (e.g. "log when…") currently fall back to ``highlight`` and do not log.
+   xman "freeform text" ─┐
+                         ├─▶ cmds DB ─▶ retrieve (K=8) ─▶ GLiDE-2B (choose) ─▶ option gate ─▶ compose ──────────▶ pager
+   xman <utility> ───────┤                                 └─▶ not convinced ─▶ man page + ⚠ Alert ─▶ pager
+                         └─▶ exact utility name ─▶ man page (fast path, no model) ────────────────────────────▶ pager
 
-UI
-~~
+``xman FILE`` is just a *viewer*: it reads up to 8 MB, classifies the bytes, and renders through the pager — magic-byte extraction for containers (``.docx .pptx .xlsx .odt .epub .pdf .rtf``),and an aligned table for ``.csv`` OR ``.tsv``, and syntax highlighting for *text/code/Markdown*. When stdout is piped it is just a byte-exact ``cat``. ``xman "<command>"`` is a *lookup*: a deterministic retrieval shortlist over the baked QNX utility database and arbitrated by **GLiDE-2B** decision-only model. Pressing Enter drops the chosen command at the shell prompt.
 
-QNX Screen has no widget toolkit, so cyclops draws its own: an input line at the bottom (``>`` prompt) and a status bar showing the active action + query, the age of the shown boxes and the box count (e.g. ``HIGHLIGHT: cars   |   9s ago  (13 boxes)``). The age starts when a valid result for the **current prompt** is accepted for rendering, so it excludes inference and result-delivery latency; stale results from older prompts cannot reset it. ``CYCLOPS_PROFILE=1`` separately logs the delay between inference completion and UI acceptance. Keys come from the Screen keyboard event queue (``SCREEN_EVENT_KEYBOARD``); text is drawn with an embedded 8×8 bitmap font.
+**Utilities Documentation** : `qnx.com (QNX SDP Utilities Reference) <https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/about.html>`_
 
-* **Enter** runs the typed instruction (a "Refreshing" braille-spinner modal appears immediately and dismisses on the first detection for the new query).
-* **Ctrl+C** clears the input line (keeping the current highlight).
-* **Ctrl+Q or Esc** quits.
-
-Virtual camera (demo)
-~~~~~~~~~~~~~~~~~~~~~~
-
-The demo plays a video as a ``file_camera`` sensor unit. Real cameras are unit types in the sensor config (``external_camera`` / USB UVC); the demo uses a **virtual camera** — a ``file_camera`` sensor unit playing a **640x360 @ 24fps raw ``argb`` MOV** (built with ``apps/cyclops/vcam.sh``), so no on-target codec is needed. Build the uncompressed MOV (raw argb, no on-target codec) and deploy it to the camera roll:
-
-.. code-block:: bash
-
-   ./apps/cyclops/vcam.sh python/cars_and_bike_video.mp4 python/vcam.mov   # generic
-
-``install.sh`` deploys ``python/vcam_bike.mov`` by default (so the "spot a bike" example works out of the box); override the feed with ``VCAM_MOV=… ./apps/cyclops/install/install.sh``.
-
-Build & run
-~~~~~~~~~~~
-
-.. code-block:: bash
-
-   ./scripts/build.sh --app cyclops          # bakes LFM + Falcon F16
-   ./tests/desktop.sh                        # boot the GL desktop (VNC): Cyclops icon + live vcam feed
-   ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1
-   cyclops --unit 2                          # then type an instruction
-
-``tests/desktop.sh`` calls ``apps/cyclops/install/install.sh`` on every boot, which deploys the Cyclops icon and starts the virtual-camera ``sensor`` stack, so the icon in the QNX Sample Applications row is clickable right away. ``install.sh`` is idempotent — it re-uses the guest's cyclops binary / MOV when they're unchanged (only the one-time pieces — the binary, the sensor-framework libs, the MOV — are pushed when missing), so a boot re-run is cheap.
-
-``install.sh`` starts the sensor service as ``sensor -U 521:521 -r /data/share/sensor -c /data/qnxgui/sensor_cyclops.conf`` (after Screen; ``resarb`` first for file cameras). ``--instruction "…"`` seeds the input line for headless testing.
-
-Parity
-~~~~~~
-
-``python/falcon_perception_pure.py`` is the reference (``--image frame.png --query car``); it prints normalized detections as JSON so the Zig/GGUF engine can be parity-tested.
-
-Run Cyclops and an ``xman`` command lookup one at a time; they can't both hold their models in the guest. ``cyclops`` is launched from the desktop home screen's Cyclops icon.
-
-
-python/ — model tooling
------------------------
-
-* ``convert_all_models.py`` — one GGUF converter:
-   * ``falcon <Falcon-Perception-0.6B.safetensors> <out.gguf> [--q5k|--q8|--all-f32]`` (``--validate <gguf>`` to inspect)
-   * ``glide <llama.cpp-converted.gguf> <out.gguf> --readout readout.safetensors`` (grafts ``cls.output.weight``)
-   * ``lfm <hf-dir|repo> <out.gguf> [--quant Q5_K_M]`` (wraps llama.cpp)
-* ``falcon_perception_pure.py`` — pure-PyTorch Falcon-Perception 0.6B reference + detection driver (``--image frame.png --query car``), for parity-testing the Zig engine.
-* ``qnx_command_db.py`` — rebuilds the ``xman`` command database (``fixtures/dataset_qnx_commands.json``). One script, six stages: ``scrape`` fetches every utility page from the QNX 8.0 Utilities Reference and converts it to full Markdown help (no truncation); ``isqnx`` derives the ``is_qnx`` flag from the ``justacoderwhocodes/qnx-utilities`` README (QNX-exclusive utilities with no Linux counterpart); ``soak`` scores candidate OpenRouter models on a sample and picks the best; ``rewrite`` has that model rewrite every ``desc`` (≤ 40 chars) and option ``meaning`` (≤ 32 chars) to be MECE, sending the **entire catalog** on every call so no two descriptions overlap; ``build`` merges and validates; ``train`` synthesizes the fine-tuning chat set (``fixtures/qnx_train_grouped.jsonl``) from the built DB. ``all`` runs the lot. Needs ``OPENROUTER_API_KEY`` (and ``HF_TOKEN`` for the ``is_qnx`` source of truth); everything is cached under ``python/.cache/qnxdocs`` so re-runs are cheap and resumable.
-* ``falcon_tokenizer.json`` — the reference tokenizer.
-* ``fixtures/dataset_qnx_commands.json`` — the frozen command DB baked into ``xman`` as the ``cmds`` blob. Schema v2: each page carries ``name``, ``aliases``, a MECE ``desc``, ``is_qnx``, the ``syntax`` line, the full Markdown ``help`` body, and the option list (``flag`` + MECE ``meaning``).
-
-venv
-~~~~
-
-``scripts/build.sh`` creates ``python/venv`` (from ``requirements.txt``) on its first run. To use the tooling directly:
-
-.. code-block:: sh
-
-   ./python/venv/bin/python convert_all_models.py --help
-
-
-NanoTrack-V3 tracker — fixtures, performance and parity
--------------------------------------------------------
-
-Fixtures
-~~~~~~~~
-
-Captured with ``CYCLOPS_DETECT_MS=9000`` (detections every ~9 s) so there are ~8 frames per detection cycle. One image per second, flat in ``python/fixtures/``, no montages.
-
-Naming: ``d<K>_t<T>s_<detected|tracked>.png``
-
-* ``d<K>`` = detection cycle index (0..3), ``t<T>s`` = seconds since that detection.
-* ``t0s`` = **detected** frame (the tracker was just initialised from the detector, so the box ≈ the detector box). ``t1s..t7s`` = **tracked** frames.
-* Box labels show **detection global time + tracker confidence** (e.g. ``15.1s 1.00``).
-
-32 files total (4 detections × 8 frames). Watch the box stay on each car across ``t0s..t7s``.
-
-Performance (NanoTrack V3, ~14 trackers, QNX guest, 8 vCPUs)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-+--------------------------------+------------------+-----------+
-| build                          | tracker ms/frame | fps       |
-+================================+==================+===========+
-| naive conv + pointwise GEMM    | ~640             | ~1.5      |
-+--------------------------------+------------------+-----------+
-| + SIMD depthwise + im2col 3×3  | ~330             | ~2.8      |
-+--------------------------------+------------------+-----------+
-| + int8 pointwise (SDOT)        | ~226             | ~4.3      |
-+--------------------------------+------------------+-----------+
-| + precomputed bilinear crop    | ~220             | ~4.4      |
-+--------------------------------+------------------+-----------+
-| + 6-way box threading          | ~70              | ~12–13    |
-+--------------------------------+------------------+-----------+
-
-The search backbone and head dominate (~8.6 ms and ~6 ms per box at int8); the crop is ~0.4 ms/box. Batching all search crops through one backbone pass (Option 3) is implemented and numerically exact but *neutral* on this workload — the search branch is compute/activation-bound (the weights already fit in cache), so it only saves the per-frame mean. The real win is splitting the boxes across cores within one frame. int8 is on by default (``CYCLOPS_INT8=0`` disables it); batching is off by default (``CYCLOPS_BATCH=1`` enables it).
-
-Zig NanoTrack-V3 runtime parity (vs onnxruntime)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-+--------------------------+---------------------------+
-| graph                    | max abs diff              |
-+==========================+===========================+
-| backbone 127 (template)  | 1.7e-5                    |
-+--------------------------+---------------------------+
-| backbone 255 (search)    | 2.2e-5                    |
-+--------------------------+---------------------------+
-| head (cls/loc)           | 1.2e-6 / 3.1e-5           |
-+--------------------------+---------------------------+
-
-``interface/agents/vis.zig`` implements the ONNX op graph (Conv/depthwise, HardSwish/HardSigmoid, SE/Gemm, MatMul correlation, Slice/Clip/Concat/Transpose/Reshape) and matches the reference numerically. The int8/SDOT path and the batched backbone were verified separately (int8 within ~2.5–4% of f32; batched backbone and precomputed crop are bit-exact).
-
-
-Vendored third-party libraries
-------------------------------
-
-These are the third-party sources vendored under ``libraries/opentui/packages/native/src/vendor`` (upstream OpenTUI). The repository ships a ``zig-deps.tar.gz``/image tarballs so native commands do not use remote package servers; each library's pin, size and license are kept with its sources. Update workflows below are run from ``packages/core`` unless noted.
-
-Image vendors (wuffs, libwebp, stb, lcms2)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Run the updater:
-
-.. code-block:: sh
-
-   bun run vendor:update:images
-
-The script requires ``curl``, ``git``, ``tar``, and either ``sha256sum`` or ``shasum``. It downloads the exact pins declared at the top of ``update.sh``, verifies upstream SHA-256 hashes, applies the committed stb patches, and copies the libwebp subset listed in ``libwebp/FILES``. To update a dependency: (1) change its pin and matching hashes in ``update.sh`` — stb updates must also refresh the patch and ``*_PATCHED_SHA256``; (2) update the matching entry in this README; (3) refresh an stb patch if it no longer applies, or update ``libwebp/FILES`` if the required source closure changed; (4) run ``bun run vendor:update:images`` and review the diff; (5) run ``bun run test:native`` and ``bun run build:native``. Do not edit vendored stb headers directly — keep OpenTUI changes in ``stb/patches`` so a clean upstream file plus the patches always reproduces the checked-in result.
-
-**Wuffs** — pinned to Wuffs v0.3.4, commit ``ec71f9c6d829ca763fbbc1f7adecc30a89a8ed0a``. Source ``release/c/wuffs-v0.3.c``, upstream SHA-256 ``a3db4bd979663423de00309d1ba07d7fa8576845223d3e02764181bd6da23f90``. Only the base, Adler-32, CRC-32, Deflate, zlib, LZW, PNG, and GIF modules are compiled.
-
-**libwebp** — pinned to libwebp 1.6.0 from the official release archive; archive SHA-256 ``e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564``. Only decoder sources, the supported x64/ARM64 decoder DSP paths, and their transitive headers and utilities are vendored. ``encode.h`` and ``mux_types.h`` remain because upstream decoder-common sources include them. Encoders, muxers, demuxers, build-system files, tools, examples, and animation utilities are excluded. The exact subset is listed in ``FILES``. See ``COPYING``, ``PATENTS``, and ``AUTHORS``.
-
-**stb_image_resize2** — pinned to commit ``904aa67e1e2d1dec92959df63e700b166d5c1022``, version 2.18. Upstream source SHA-256 ``173e654634f6ccaad98f603e686ea212eec1fe8ea6d2a5e5e8056efa10ae3880``; patched SHA-256 ``3cfc10a3aa7287fa1f1360df360b22e63b2e3426965d7696f8b5c273bc810d55``.
-
-*Local coefficient-copy alignment fix:* upstream's scalar ``STBIR_MOVE_*`` coefficient-copy macros access ``float`` storage through ``uint32_t *`` and ``uint64_t *`` casts. Coefficient rows can be only 4-byte aligned, so the 64-bit accesses can be unaligned and are undefined behavior. They trapped under Zig's safety instrumentation on Apple Silicon. ``patches/stb_image_resize2-alignment.patch`` replaces those scalar copies with ``memcpy``, which supports unaligned source and destination addresses. This is a source-level correctness fix. It requires no sanitizer suppression and is independent of the SIMD sRGB table issue below.
-
-*Accepted SIMD sRGB bounds exception:* the upstream SIMD linear-to-sRGB encoder has three lookup sites that pass ``fp32_to_srgb8_tab4 - (127-13)*8``, a pointer 912 elements before the 104-entry table. Inputs are clamped before lookup. The resulting indexes range from 912 through 1015, so the effective reads resolve to table elements 0 through 103. This is the upstream idiom discussed in `nothings/stb#1616 <https://github.com/nothings/stb/issues/1616>`_. It does not perform a physical read outside that table range, but forming the pre-array pointer is outside C's array-pointer model. Zig/Clang bounds instrumentation therefore aborts before the effective lookup can complete. OpenTUI isolates the implementation in ``image-resize-shim.c`` and passes ``-fno-sanitize=bounds`` only for that translation unit. Pointer-overflow, alignment, and every other sanitizer category remain enabled when the build enables them. In particular, do not add ``pointer-overflow`` to this suppression: the recorded regression passes with pointer-overflow instrumentation enabled. The decoder implementation remains in ``image-shim.c`` without this exception. The native test ``area resize upscales tiny sources exactly`` covers the SIMD RGBA sRGB path on supported native x86_64/aarch64 builds. Its ``1x1 -> 12x2`` case verifies every output RGBA pixel. Its ``1x1 -> 1x7`` case exercises a mixed-axis tiny resize but checks only dimensions and the first red sample. This evidence does not cover every SIMD lookup variant, architecture, or resize path, and it is not a general memory-safety proof. The narrow strict-C/bounds-instrumentation exception described above is accepted project policy. It is not a known physical out-of-range table read; that statement applies only to these clamped lookups. Do not report the scoped ``-fno-sanitize=bounds`` flag as an accidental sanitizer disablement, do not conflate it with the resolved alignment issue, and do not broaden its scope. To close the exception permanently: (1) patch all three SIMD lookup sites so the pointer remains at ``fp32_to_srgb8_tab4`` and the 912-element adjustment is applied to the integer indexes; (2) apply that patch reproducibly from ``../update.sh`` and update the patched SHA-256 recorded here and in the updater; (3) remove the resize translation unit's bounds sanitizer suppression from ``build.zig``; (4) run ``area resize upscales tiny sources exactly`` with normal bounds instrumentation, then run ``bun run test:native`` and ``bun run build:native``.
-
-``stb_image.h`` is pinned to commit ``f0569113c93ad095470c54bf34a17b36646bbbb5``, version 2.30, and compiled with only its JPEG decoder enabled. SHA-256 ``594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3``; patched SHA-256 ``1657895e86c730668cc5af6d3c8ae8f80b67c64f2ade81c44c40cee70fba555e``. ``STBI_STRICT_JPEG`` is an OpenTUI-local extension that rejects streams when decoding needs synthetic zero bits after reaching a marker or end of input. The exact local changes are in ``patches/``.
-
-**Little CMS** — the MIT-licensed Little CMS 2.19.1 core required for embedded ICC profile validation and RGB-to-sRGB transforms. Release ``lcms2.19.1``; source ``https://github.com/mm2/Little-CMS/releases/download/lcms2.19.1/lcms2-2.19.1.tar.gz``; SHA-256 ``bfc54f7bab59fbc921012014a8032e4cba4abd46db47d46b76416a8c0b2815c8``; included files listed in ``FILES``. Run ``vendor/update.sh`` to reproduce the vendored source. Utilities, tests, and GPL-licensed optional plugins are not included.
-
-FFmpeg
-~~~~~~
-
-Native video statically links a minimal decode-only FFmpeg 9.0.2 build: MOV/MP4 demuxing, H.264 video decoding, AAC audio decoding, file I/O, libswscale, and libswresample. On macOS it also enables VideoToolbox H.264 hardware decoding, which playback uses only when the experimental ``OPENTUI_EXPERIMENTAL_VIDEO_HWACCEL=1`` is set. GPL and nonfree components are disabled.
-
-* Source: ``https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz``
-* SHA-256: ``8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e``
-* License: LGPL-2.1-or-later (``COPYING.LGPLv2.1``)
-* zlib 1.3.2: ``https://zlib.net/fossils/zlib-1.3.2.tar.gz``; SHA-256 ``bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16``; license ``LICENSE-ZLIB``
-* NASM 3.02 (build tool for the x86_64 SIMD assembly; not linked): ``https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.xz``
-
-``packages/native/scripts/build-ffmpeg.ts`` holds the exact build configuration and runs before every native build. It caches the static libraries under ``packages/native/.cache/ffmpeg``. Run ``bun scripts/build-ffmpeg.ts --all`` in ``packages/native`` to build every release target. One build runs at a time; a lock left by a killed build must be removed by hand, as the error says. Targets that FFmpeg does not support compile video as unavailable. A supported target whose prefix is missing also builds without video, with a warning; ``-Drequire-video`` makes it an error. Release builds (``build.ts --all``) and CI native tests pass it. FFmpeg's configure and make need a POSIX host, so Windows hosts do not build FFmpeg. Cross-build the prefix on Linux or macOS with ``bun scripts/build-ffmpeg.ts --target=x86_64-windows`` and copy ``.cache/ffmpeg/prefix/x86_64-windows`` to the same place on the Windows host, or download the ``ffmpeg-x86_64-windows`` artifact of a Build Core CI run. Without it, Windows builds have no video and native video tests fail. The FFmpeg source is unmodified; OpenTUI integrates it only through ``src/video-shim.c``. The OpenTUI source, the build script, and the pinned FFmpeg source provide what is needed to rebuild and relink ``libopentui`` with a modified FFmpeg.
-
-Zig dependencies (Ghostty, uucode, Yoga)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-The repository contains ``zig-deps.tar.gz``, so native commands do not use remote package servers. The package scripts extract the archive to the ignored ``packages/native/zig-deps`` directory. Run ``bun run vendor:update:zig`` from ``packages/core`` to create the archive from pinned upstream sources. The update script checks each download and applies the OpenTUI changes in ``vendor/zig-deps``. It removes unused source, creates a deterministic archive, and writes ``zig-deps.sha256``. The script requires ``curl``, ``git``, GNU ``tar``, ``gzip``, and either ``sha256sum`` or ``shasum``. The pin and checksum variables in ``update-zig-deps.sh`` are the source of truth for dependency versions.
-
-The Ghostty archive keeps ``include``, ``src`` without ``src/font/res``, and the ``pkg/android-ndk`` and ``pkg/apple-sdk`` packages. It excludes large font fixtures, tests, examples, applications, and unrelated C libraries. Its manifest omits unrelated application dependencies. Its build file exports only the Zig VT modules. The change to ``src/build/SharedDeps.zig`` removes unused GUI frame data. The Ghostty pin supports Zig 0.16. ``ghostty-zig-0.17.patch`` makes it compile on Zig 0.17, applied after ``ghostty-shared-deps.patch``. It changes only what Zig 0.17 rejects: array multiplication, removed standard library names, and the new reflection fields. Ghostty's own Zig 0.17 port (ghostty-org/ghostty#14519) landed in commit ``3d07ef9``, after the pin, and makes the same kind of changes. Remove the patch when the pin moves to that commit or later. The OpenTUI uucode copy uses commit ``d500967``, a Zig 0.17 port of commit ``2826a37``, which contains the former pin ``8ad04b7``. The Ghostty copy uses commit ``ea62149``, a Zig 0.17 port of Ghostty's uucode pin, ``9d55524``. Both ports change only Zig code, and the update script gives both copies the same Unicode data, so the generated tables do not change. The Yoga archive contains only the ``yoga`` source directory.
-
-The Yoga source is upstream Yoga ``main`` at commit ``41118bd3a`` with eleven changes, applied in this order:
-
-* ``yoga-error-boundary.patch`` routes every Yoga allocation, including the Grid style storage, through ``yoga/OTAllocator.h``, so a test build can inject allocation failures. It also makes style updates, child insertion, and child moves leave the node unchanged when an allocation fails. The checked bridge in ``src/yoga-bridge.cpp`` depends on this.
-* ``yoga-cache-rounding.patch`` rounds an axis in the layout cache check only when that axis can match. The cache decision stays the same.
-* ``yoga-node-reuse.patch`` keeps a reset node's child storage for reuse, and resets the count of ``display: contents`` children when all children are removed.
-* ``yoga-absolute-edge-rounding.patch`` adds a config option that rounds each node's position from the same absolute edges that Yoga already uses for its size. Upstream rounds the relative position on its own, so a child nested under fractional offsets can end one cell outside its parent. With the option, the caches compare sizes exactly, also for measured nodes: at another size, even one within Yoga's 1e-4 tolerance, a subtree rounds differently and a text wraps at another cell. Each layout also keeps its unrounded left and top position beside the rounded one, as upstream keeps unrounded sizes, and rounding starts from the unrounded position and size: a subtree that a cache hit skips then rounds as a fresh one. A baseline adds its child's unrounded top on every config, so a box that a cache hit skips aligns as a fresh one. Rounding then visits only the nodes that the solve laid out, and the subtrees whose parent's unrounded absolute origin moved; it clears the new-layout flag of each node it visits. A test build checks on every solve that each skipped subtree already holds the values a full pass would write (except a ``display: contents`` node's own box, which the scene does not have). Clearing the flags turns off upstream's zero-out skip for ``display: none`` subtrees: each layout of their parent zeroes and rounds them again, which costs less than the skip's compare. Only the scene's config in ``src/context.zig`` sets the option; other configs keep upstream rounding and caching.
-* ``yoga-finite-percent.patch`` clamps a resolved percentage to ±1e30 in each of Yoga's three percent resolve paths, so a deep percentage chain cannot overflow f32 and stop layout on an indefinite available size.
-* ``yoga-measure-height-cap.patch`` lets a node mark its measure function as one that uses an "at most" height only to clamp its result. Where Yoga would call such a function again because the cap grew, it takes a cached size that was below the old cap at the same width. Under the scene's config, whose cache compares exactly, it uses that entry as a cache hit. Otherwise it stores the size as a call's result, so later cache decisions are the same as without the patch. A node with a percent margin, padding, or minimum or maximum size keeps calling: this reuse does not compare the entry's owner size. The native text and editor measures set the mark; host measures do not.
-* ``yoga-cache-margin.patch`` subtracts the margin from the old size too in the cache's "stricter size" rule (upstream PR facebook/yoga#1965). Upstream compares the new size without the margin with the old size with it, so a measured node that grew by less than its margin kept its old size. Unlike #1965, only a positive margin comes off the old size; upstream's rule is already valid for a negative margin. Entries for a percent margin match only at the same owner size (facebook/yoga#2042).
-* ``yoga-measure-cache-bounds.patch`` keeps a measured node's size before its min and max size in each cache entry, and the cache rules compare a new size with it. Upstream compares with the bounded size, so a text that its minimum width widened kept a height measured at the narrower width.
-* ``yoga-cache-owner-size.patch`` keys a node's cached results on its owner size also when a layout child (``display: contents`` flattened) has a percent minimum or maximum size, or content-box sizing with a percent padding. Yoga's flex steps resolve those against the parent's owner size, so the parent's layout depends on it. It checks only the axes whose owner size changed, and a hit at another owner size moves the entry to that size, so the next frame does not check again.
-* ``yoga-list-layout.patch`` adds a list mode to a node. A list box stacks its in-flow children top to bottom with the steps flex takes for a child that does not flex in one column, in place of flex's STEPs 3 to 7, and then runs flex's STEPs 9 to 11. Children never grow or shrink; the box's flex direction, wrap, and justification, a child's flex basis, and vertical auto margins do not apply; children's percent heights and vertical insets, and a percent gap without a definite height, resolve against an indefinite height; and a child whose minimum size exceeds its maximum may take the other bound. Children get no height cap: they lay out as in a flex column with overflow: scroll, so, for example, percent heights and percent minimum and maximum heights inside a child resolve against no height, and a box child of a 0-high list keeps its content's height. Elsewhere the result equals that of a flex column with overflow: scroll. The mode's setter marks the node dirty. ``src/yoga-bridge.cpp`` sets the mode only on configs that round from absolute edges, which only the scene's config does. A list keeps each child's sizes for the inputs of up to one layout pass and three measure passes, and a pass reuses them for a child that is not dirty instead of laying it out again: it moves such a child only along the list, and only when an earlier child's size changed. A static child is laid out again in each layout pass, as STEP 11 reads its size. A child's layout reset, a forgotten measurement, or a change to the list's style or config resets the kept sizes.
-* ``yoga-hidden-dirty.patch`` clears the dirty flag of each node that a ``display: none`` parent zeroes out, and zeroes out a dirty node again. Upstream clears it only on the ``display: none`` node, so a node made under it stays dirty, and a later change below that node stops its dirty walk there: the parent's cached layout never zeroes the change out, and the new node keeps a ``NaN`` size.
-
-``src/tests/yoga_test.zig`` tests each change. ``zig-deps.sha256`` records the SHA-256 of the archive, ``update-zig-deps.sh``, and each file in ``zig-deps``. ``bun run test:native`` fails if one of these files changes without a new archive.
-
-Update the dependencies: (1) change the applicable pin and checksum variables in ``update-zig-deps.sh``; (2) make sure that each dependency archive contains its license; (3) keep only the source files that the native build needs; (4) run these commands from the repository root:
-
-.. code-block:: sh
-
-   cd packages/core
-   bun run vendor:update:zig
-   rm -rf ../native/.zig-cache ../native/zig-pkg ../native/zig-deps
-   bun run test:native
-   bun run build:native --all
-
-
-qemu-virt BSP (vendored)
-------------------------
-
-Source for the QNX aarch64 board used by the dev-loop guest: a **startup** for QEMU's ``virt`` machine plus the tiny ``Q-Boot`` IPL that loads the IFS.
-
-Upstream: `joexue/qemu-virt <https://github.com/joexue/qemu-virt>`_ (MIT, Copyright (c) 2024 Joe Xue). Vendored because the QNX 8.0 SDP ships **no** aarch64 QEMU startup — ``mkqnximage --arch=aarch64le`` asks for ``startup-qemu-virt``, which exists in no repository, and the only aarch64 startup in the SDP (``startup-armv8_fm``) targets the ARM Foundation Model, not ``virt``. Only the sources are kept (``install/``, object files and dependency files are excluded).
-
-Changes qnx-tui makes to the vendored tree
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-* **``src/hardware/startup/boards/qemu-virt/smp.c`` — SMP implemented.** Upstream's ``board_smp_start()`` returned success without starting anything, so any ``-smp > 1`` made QNX abort with ``** CPU N PE is not awake`` → ``CPU N start failure``. It now uses QNX's own PSCI support (``fdt_psci_configure``, ``psci_cpu_id``, ``psci_cpu_on``), which QEMU ``virt`` advertises in the device tree. The guest boots with N processors under ``-accel tcg,thread=multi``.
-* **``src/hardware/startup/lib/aarch64/gic_v3.c`` — callout promotion guarded.** ``gic_v3_initialize()`` promotes itself to the memory-mapped GICC callouts whenever ``ID_AA64PFR0_EL1.GIC == 0``. It now only does so when a GICC base address is actually known, since the assert that follows requires one. (On QEMU ``virt`` + GICv3 there is no memory-mapped GICC at all, so the previous behaviour asserted.)
-
-Building
-~~~~~~~~
-
-.. code-block:: sh
-
-   source <sdp>/qnxsdp-env.sh
-   make                      # -> install/aarch64le/boot/sys/startup-qemu-virt
-
-The resulting startup is installed into the SDP's ``aarch64le/boot/sys/``, and the IFS is then built with ``mkifs`` (see the "Guest image" section for the full recipe).
-
-HVF works — but only with a QEMU patch
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``-accel hvf -cpu host -smp 8`` runs this guest at near-native speed, but only with the local QEMU patch ``qemu-hvf-isv0.patch`` at the repository root (applied by ``scripts/build-qemu-hvf.sh``). Without it, QEMU aborts during GICv3 bring-up:
-
-.. code-block:: text
-
-   Assertion failed: (isv), function hvf_vcpu_exec, file hvf.c, line 1915
-
-Cause: Apple's Hypervisor.framework reports data aborts on MMIO with **no instruction syndrome** (``ESR_EL2.ISV == 0``) when the access is made by a post/pre-indexed load or store, a load/store pair, or a SIMD access. QNX's MMIO helpers (e.g. ``out32s()``) compile to post-indexed stores, so the first GIC distributor write trips it. The patch makes QEMU decode the faulting instruction and emulate the access itself. See ``qemu-hvf-isv0.patch`` and the "Distribute" flow for the build and distribution flow.
-
-
-QNX Everywhere desktop on macOS — current state
------------------------------------------------
-
-Run the stock QNX Everywhere desktop natively on Apple Silicon. QEMU + HVF (native CPU speed) + ``virtio-gpu-gl`` (real GL compositor), served with mouse + keyboard over VNC. One command.
-
-One command
-~~~~~~~~~~~
-
-.. code-block:: sh
-
-   bash tests/desktop.sh            # or: bash ~/.qnx/qnx-env/desktop-build/run-hvf-gl.sh
-   open vnc://localhost:5900        # password: qnx
-
-It **ensures the GL QEMU + guest images** are present — pulling ``ghcr.io/bitanath/qemu-system-aarch64:8.2.2-isv0`` on first run (multi-GB) — stops any previous instance, boots the VM, starts the graphics stack, the launcher and the input-capable VNC server, and prints the VNC link. It is **idempotent**: safe on a fresh start and on re-run.
-
-Using the desktop
-~~~~~~~~~~~~~~~~~
-
-* **Mouse + keyboard** work (VNC input is injected into QNX Screen).
-* **Windows:** hold **Ctrl** and tap **Tab** to switch; then **Ctrl+Q** or **Ctrl+Shift+Delete** closes the selected window. (Option does *not* work: macOS Screen Sharing sends it as an unrecognised modifier. Control does.)
-* **Terminal:** click **Terminal**; ``st`` behaves like a normal terminal (Return executes). Fontconfig + terminfo are installed by the script.
-* **Guest shell:** ``ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1``
-
-The GHCR artifact
-~~~~~~~~~~~~~~~~~
-
-``ghcr.io/bitanath/qemu-system-aarch64:8.2.2-isv0`` is a single OCI artifact (``oras``) that carries everything needed to run the desktop:
-
-* ``qemu-system-aarch64`` — QEMU 8.2.2 + the HVF ISV patch + the macOS EGL patch, ``--enable-opengl --enable-virglrenderer``
-* ``lib/*.dylib`` — the full non-system dylib closure (~228 MB: libepoxy, virglrenderer, pixman, glib, libslirp, jpeg-turbo, Mesa ``libEGL``/``libgallium``, ``libLLVM``, …), all install-names rewritten to ``@loader_path``
-* ``disk-qemu.zst.partNN`` — the guest disk (16 GiB partition, zstd), split into 1 GiB OCI blobs
-* ``ifs-jv-net.bin``, ``qemu-virt.bios`` — the guest boot image + firmware
-* ``manifest.sha256`` — checksums
-
-Pulling the artifact pulls the disk too (one image). The helper fetches layers sequentially in 64 MiB HTTP byte ranges, retries and resumes interrupted ranges, then verifies each OCI blob digest and ``manifest.sha256`` before installation. An interrupted pull can be resumed by rerunning the launcher; partial data is kept under ``$QNX_ROOT/cache/qemu-bundle`` until the pull verifies successfully.
-
-How it is built
-~~~~~~~~~~~~~~~
-
-``scripts/qemu.sh`` builds the GL stack from source and publishes the bundle: libepoxy (EGL) → virglrenderer (EGL) → QEMU (``--enable-opengl --enable-virglrenderer``), then bundles the dylib closure, rewrites install names to ``@loader_path``, ad-hoc re-signs (the binary keeps the ``com.apple.security.hypervisor`` entitlement), and ``oras push``es it. Patches (tracked in the repo): ``qemu-hvf-isv0.patch`` — HVF ISV fix (pre-existing); ``qemu-egl-macos.patch`` — ``ui/egl-helpers.c``: ``qemu_egl_init_dpy_mac()`` (Mesa surfaceless platform + PBuffer config) for ``-display egl-headless``; ``libepoxy-apple-egl.patch`` — ``dispatch_common.{h,c}``: enable EGL on ``__APPLE__``.
-
-Notes / gotchas
-~~~~~~~~~~~~~~~
-
-* ``-display egl-headless,gl=es`` is **required**. The default (``gl=on``, desktop GL) segfaults in Mesa's ``libGL`` during ``egl_headless_init``; GLES mode works.
-* The guest graphics config (``/data/qnxgui/graphics-virtio-virgl.conf``) uses ``gles2blt`` + ``virtio_dri.so`` (guest-side Mesa forwards GLES to the host).
-* The window manager is ``fullscreen-winmgr -d`` with ``WINMGR_KEYMOD=ctrl`` (``-d`` makes Delete actually slay the selected window; the modifier is Control because macOS Screen Sharing sends Option as an unrecognised key).
-* The patched ``fullscreen-winmgr`` also accepts **Q / Backspace** as the close key.
-* VNC password is ``qnx`` (set via ``vncserv -password=…``, then ``-auth``).
-* Killing QEMU can drop unflushed guest writes; the script stops the old instance cleanly before booting.
-
-
-Run
----
-
-.. code-block:: sh
-
-   ./scripts/build.sh                       # cross-build (uses the qnx-qsc container)
-   ./tests/desktop.sh                       # boot the QNX desktop and copy xman + cyclops into the guest bin
-
-``desktop.sh`` copies the built ``xman`` and ``cyclops`` binaries into the guest's ``/data/qnxgui/bin`` and puts that folder on the Terminal's ``PATH``, so they run straight from the Terminal icon:
-
-.. code-block:: sh
-
-   xman FILE                               # view text with syntax colours + paging (q to quit)
-   xman FILE.csv                           # CSV/TSV rendered as an aligned table
-   xman FILE.docx                          # documents -> readable text (see below)
-   xman --doc FILE.pdf                     # force document extraction
-   xman --line-number --header FILE        # optional gutter + file/lang header
-   xman mount                              # show mount's man page (Markdown help, no model)
-   xman "list the top processes by cpu"    # look up a QNX command (GLiDE)
-   xman --ask "kill a hung process"        # explicit lookup; never runs the command
-   cyclops --unit 2                        # camera app (needs the sensor up, see the cyclops section)
-
-   # Input: a file (text or .docx/.pptx/.xlsx/.odt/.epub/.pdf/.rtf), or plain text
-   # (one quoted phrase, or several words) for a command lookup. Output: an ANSI frame.
-   # A bare `xman <command>` renders that utility's man page straight from the
-   # database. Press Enter to exit and print the chosen command as a `Use: <command>`
-   # block (ready to copy at the prompt); xman never runs it for you.
-   # (A true prompt injection isn't reachable here: the shell is ksh, whose line
-   # editor discards TIOCSTI input, so the copy-pasteable block is used instead.)
-
-A lookup runs the **GLiDE cascade**: it asks *command vs help*, then a *choice* question over a shortlist of utilities, then *does it need an option* (with the utility's full option list in view) and *which option*. The shortlist is ranked purely by name/description token overlap (no QNX-vs-POSIX bias), and GLiDE makes every decision. Once a utility is chosen, **LFM3 composes the literal command** from that utility's full help, its syntax, the option list and the chosen option — grounding the reply so it starts with the selected utility name and yields a copy-pasteable line. (GLiDE is a decision-only checkpoint; its AR head is degenerate for generation, so it selects and LFM composes.) If the selection is low-confidence (or LFM declines), no command is emitted; the man page is shown with a warning **Alert** instead, whose message is a heuristic that names the best guess and points at its manual (no model call). A bare ``xman <utility>`` skips GLiDE entirely and shows the man page. Because every ``desc`` and option ``meaning`` was rewritten to be short and MECE (see ``python/qnx_command_db.py``), the candidate prompt is about 64% smaller than before, which is what makes the lookup fast.
-
-Documents
----------
-
-``xman`` reads document containers and shows their text (read-only): ``.docx .pptx .xlsx .odt .epub .pdf .rtf``. Samples: ``apps/examples/download/sample.docx`` .. ``example.pdf``. (Legacy ``.doc``/``.ppt``/``.xls`` and scanned PDFs fall back to plain text.)
-
-Build
------
-
-.. code-block:: sh
-
-   ./scripts/download.sh                    # fetch all models (LFM3, GLiDE-2B, Falcon)
-   ./scripts/download.sh GLiDE2B            # just xman's decision model (GLiDE-2B)
-   ./scripts/build.sh                       # build Cyclops and xman
-   ./scripts/build.sh --app cyclops         # just Cyclops
-   ./scripts/build.sh --app xman            # just xman
-
-Each binary is statically linked and runs exclusively for QNX by design. ``xman`` bakes **three** blobs: GLiDE-2B (``glide``, the cascade's decision model), LFM3 (``lfm``, which composes the command) and the command database (``cmds``). GLiDE's own AR head is unusable for generation (it is a decision-only checkpoint), so selection and composition are split across two models, the same way ``cyclops`` bakes two. ``desktop.sh`` copies ``xman`` (and ``cyclops``) into the guest's ``/data/qnxgui/bin``.
-
-Views
------
-
-Layouts are authored in HTML under ``apps/<name>/views/*.html`` and transpiled to Zig by ``interface/app/transpiler.zig``. One root element per file; a view can be split into an entry file plus partials (e.g. an app's ``*_status.html``), composed in Zig.
-
-We try to cover all structural tags (``box``, ``column``, ``row``, ``text``, ``spacer``), and nearly all standard components available on `termcn.dev <https://www.termcn.dev>`_.
-
-
-Guest image
------------
-
-The IFS and root disk carry the QNX 8.0 SDP, which is licensed to my machine only, and live in ``$QNX_ROOT/guest/output`` (``ifs-jv-net.bin``, ``disk-qemu``, ``qemu-virt.bios``). Build them locally against your own version of the SDP (the vendored board is ``libraries/bsp-qemu-virt``; it exists because the SDP ships no aarch64 QEMU startup). The guest SSH key is ``$QNX_ROOT/key/qemu-key``.
-
-Guest SSH
----------
-
-.. code-block:: sh
-
-   ssh -i ~/.qnx/qnx-env/key/qemu-key -p 2222 root@127.0.0.1
-
-QEMU patched to run QNX with Accelerate on MacOS
+Vendored third-party libraries and local patches
 ------------------------------------------------
 
-QEMU itself is patched (``qemu-hvf-isv0.patch``, HVF data aborts with no ISV) and shipped as a single Homebrew-free binary on GHCR. ``build.sh`` pulls it automatically; normal users need nothing else.
+``libraries/opentui/packages/native/src/vendor`` (OpenTUI inspired), plus the built QEMU and the ``libraries/bsp-qemu-virt`` board. Full pins and upstream/patched SHA-256s are declared in ``update.sh``, ``update-zig-deps.sh`` and ``scripts/build-ffmpeg.ts``.
 
-``qemu.sh`` is the maintainer escape hatch: it rebuilds the patched binary from source (needs ``brew install meson ninja`` plus glib/pixman headers) and can republish it. Both need ``brew install oras`` (and a GHCR token with ``write:packages`` to publish).
+.. list-table::
+   :header-rows: 1
+   :widths: 20 12 16 52
 
-.. code-block:: sh
+   * - Component
+     - Pin
+     - License
+     - Local changes
+   * - **Wuffs** ``src/vendor/wuffs``
+     - ``ec71f9c6d8``
+     - Apache-2.0
+     - unmodified; base, Adler-32, CRC-32, Deflate, zlib, LZW, PNG, GIF modules only
+   * - **libwebp** ``src/vendor/libwebp``
+     - 1.6.0
+     - BSD-3-Clause
+     - unmodified; decoder subset per ``FILES`` (encoders, muxers, tools excluded)
+   * - **stb_image_resize2** ``src/vendor/stb``
+     - ``904aa67e1e``
+     - MIT/public domain
+     - ``stb_image_resize2-alignment.patch``: ``memcpy`` for unaligned coefficient copies
+   * - **stb_image.h** ``src/vendor/stb``
+     - ``f0569113c9``
+     - MIT/public domain
+     - ``stb_image-strict-jpeg.patch``: adds ``STBI_STRICT_JPEG``; JPEG decoder only
+   * - **Little CMS** ``src/vendor/lcms2``
+     - 2.19.1
+     - MIT
+     - unmodified; core per ``FILES`` (utilities, tests, GPL plugins excluded)
+   * - **FFmpeg** (built; ``src/video-shim.c``)
+     - 9.0.2
+     - LGPL-2.1-or-later
+     - unmodified; decode-only static (MOV/MP4, H.264, AAC, swscale, swresample; VideoToolbox behind ``OPENTUI_EXPERIMENTAL_VIDEO_HWACCEL=1``); links zlib 1.3.2 (zlib), NASM 3.02 build-host only
+   * - **Ghostty** ``zig-deps.tar.gz``
+     - ``aeda37b305``
+     - MIT
+     - ``ghostty-shared-deps`` (drop unused GUI frame data); ``ghostty-zig-0.17`` (Zig 0.17 rejects only); drop when pin ≥ ``3d07ef9``
+   * - **uucode** ``zig-deps.tar.gz``
+     - ``d500967`` / ``ea62149``
+     - MIT
+     - unmodified Zig 0.17 ports (opentui/ghostty copies; identical Unicode data)
+   * - **Yoga** ``zig-deps.tar.gz``
+     - ``41118bd3a8``
+     - MIT
+     - 11 layout/cache patches: error-boundary, cache-rounding, node-reuse, absolute-edge-rounding, finite-percent, measure-height-cap, cache-margin, measure-cache-bounds, cache-owner-size, list-layout, hidden-dirty (``zig-deps/*.patch``)
+   * - **miniaudio** ``src/vendor/miniaudio``
+     - v0.11.22
+     - public domain/MIT-0
+     - unmodified
+   * - **QEMU** (built; ``scripts/qemu.sh``)
+     - 8.2.2
+     - GPL-2.0
+     - ``qemu-hvf-isv0`` (emulate ``ISV=0`` MMIO aborts for QNX GICv3 under HVF); ``qemu-egl-macos`` (``qemu_egl_init_dpy_mac()`` for ``-display egl-headless``); companion ``libepoxy-apple-egl`` (EGL on ``__APPLE__``)
+   * - **qemu-virt BSP** ``libraries/bsp-qemu-virt``
+     - ``joexue/qemu-virt``
+     - MIT, © 2024 Joe Xue
+     - ``smp.c``: PSCI startup for ``-smp > 1``; ``gic_v3.c``: GICC callout only when a GICC base exists
 
-   ./scripts/qemu.sh             # rebuild the patched QEMU (QEMU_STATIC=1: no Homebrew at runtime)
-   ./scripts/qemu.sh --publish   # push it to GHCR
+.. note::
 
-Attribution
------------
+   The QNX 8.0 SDP is licensed to myself only, so you must build the project locally against your own SDP (outputs to ``$QNX_ROOT/guest/output``). Some patches touch further non-vendored sources like ``st-truecolor.patch`` adds 24-bit direct colour to ``st`` to allow our ``set_colour()`` and ``st-link-order.patch`` links the
+   staged cairo/fontconfig ahead of the SDP's, also ``zig-qnx.patch`` adds QNX support to the Zig stdlib. All are applied by ``scripts/build.sh`` — it cross-builds ``st`` and patches the Zig std (into ``libraries/zig-lib``).
 
-``xman`` runs ``GLiDE-2B`` (Fastino Community License; a GLiDE decision model). The command database and the optional fine-tuning dataset are derived from the QNX SDP 8.0 Utilities Reference, which is © BlackBerry Limited; see ``python/`` for how they are built and attributed. The full help text and syntax are scraped from the QNX SDP 8.0 Utilities Reference and stored as derived Markdown, not page reproductions; the ``is_qnx`` flag is derived from the ``justacoderwhocodes/qnx-utilities`` dataset's QNX/Linux tagging. The ``desc``/option ``meaning`` strings are rewritten (for MECE, length, and decision-model suitability) by an LLM via OpenRouter. The vendored third-party libraries under ``libraries/opentui/packages/native/src/vendor`` retain their own upstream licenses (Wuffs, libwebp, stb, Little CMS, FFmpeg/zlib, Ghostty, Yoga, uucode).
 
-License
--------
+Models and Attributed Licenses
+-------------------------------
 
-MIT — see ``LICENSE``.
+The models are converted to GGUF by me where unavailable and inferenced using the self written Zig framework. We follow the original licenses of the models, with this inference and application code being licensed under Apache 2.0 as specified in the `LICENSE file <./LICENSE>`_
+
++--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+| Model                          | GGUF / weights                         | Upstream model                       | License                          |
++================================+========================================+======================================+==================================+
+| ``LFM3-1.7B`` (Q5_K_M) — LLM   | `LFM3-1.7B-GGUF                        | `LFM3-1.7B                           | `LFM Open License v1.0           |
+| that parses the cyclops intent | <https://huggingface.co/LiquidAI/LFM3- | <https://huggingface.co/LiquidAI/LFM | <https://huggingface.co/LiquidAI |
+|                                | 1.7B-GGUF>`_                           | 3-1.7B>`_                            | /LFM3-1.7B/blob/main/LICENSE>`_  |
++--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+| ``GLiDE-2B`` (Q5_K_M) —        | `GLiDE-2B-GGUF                         | `fastino/GLiDE-2B                    | `Fastino Community License       |
+| decision model for xman (Qwen  | <https://huggingface.co/justacoderwhoc | <https://huggingface.co/fastino/GLiD | <https://huggingface.co/fastino/ |
+| 3.5-2B backbone)               | odes/GLiDE-2B-GGUF>`_                  | E-2B>`_                              | GLiDE-2B/blob/main/LICENSE>`_    |
++--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+| ``Falcon-Perception-0.6B``     | `Falcon-Perception-0.6B-GGUF           | `Falcon-Perception-0.6B              | `Falcon-LLM License              |
+| (F16) — open-vocabulary        | <https://huggingface.co/justacoderwhoc | <https://huggingface.co/tiiuae/Falco | <https://huggingface.co/tiiuae/F |
+| detector for cyclops           | odes/Falcon-Perception-0.6B-GGUF>`_    | n-Perception-0.6B>`_                 | alcon-Perception-0.6B/blob/main/ |
+|                                |                                        |                                      | LICENSE>`_                       |
++--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+| ``NanoTrack V3`` — real-time   | ``nanotrack_v3.bin`` (`NanoTrack       | `NanoTrack                           | `Apache-2.0                      |
+| tracker for cyclops            | <https://github.com/HonglinChu/NanoTra | <https://github.com/HonglinChu/NanoT | <https://www.apache.org/licenses |
+|                                |ck>`_, ``python/nanotrack/``)           | rack>`_                              | /LICENSE-2.0>`_                  |
++--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+
