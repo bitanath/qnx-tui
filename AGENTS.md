@@ -12,7 +12,7 @@ This file is a practical, machine-readable starting point for AI agents building
 
 ## Creating an app the standard way
 
-0. Clone this repo to a MacOS Apple Silicon system and setup qemu using `qemu.sh` and ensure `zig` toolchain installed.
+0. Clone this repo to a macOS Apple Silicon system, ensure **Zig 0.17.1** is installed, and run `tests/desktop.sh` (it auto-pulls the patched QEMU + guest image); use `scripts/qemu.sh` only to rebuild/re-publish QEMU from source.
 1. Choose a short memorable lowercase app name for example `chonkymonky`.
 2. Add the executable entry point at `apps/<name>/<name>.zig`.
 3. Add declarative view files at `apps/<name>/views/*.html`. Use one root element per file. Give files meaningful names (`main.html`, `status.html`, `empty-state.html`) and compose multiple generated views from Zig as needed.
@@ -212,6 +212,17 @@ _Before finishing an app change:_
 - **Stop QEMU cleanly.** Killing it can drop unflushed guest writes.
 - **BSP specifics:** `-smp > 1` needs the vendored `smp.c` PSCI startup in `libraries/bsp-qemu-virt`; `gic_v3.c` only promotes to memory-mapped GICC callouts when a GICC base is known (QEMU `virt` has none).
 - **The guest image is not redistributed.** It carries the QNX 8.0 SDP, licensed to the author only; build it locally (output in `$QNX_ROOT/guest/output`).
+
+## Guest SSH key
+
+`tests/desktop.sh` drives the guest over SSH, so the host needs a key the guest trusts.
+
+- On first run it generates `$QNX_ROOT/key/qemu-key` and copies the public key to `$QNX_ROOT/key/tftp/qemu-key.pub`, which QEMU's user-net TFTP shares. The guest fetches it at boot and appends it to `/home/root/.ssh/authorized_keys` (`sshkey-inject-guest.patch`) — no private key is shipped.
+- Enable it by applying the guest hook to the image build, rebuilding, and republishing:
+  + `cd "${QNX_DESKTOP:-$QNX_ROOT/sdp-desktop}" && patch -p1 < <repo>/sshkey-inject-guest.patch` (targets `host/common/mkqnximage/inputs/startup.sh`)
+  + rebuild the IFS (`ifs-jv-net.bin`), then republish. `qemu.sh` has no registry defaults, so pass them explicitly:
+    `GHCR_TOKEN=<pat> GHCR_USER=bitanath QEMU_BUILD_DIR="$QNX_ROOT/guest/output" QEMU_REGISTRY=ghcr.io/bitanath/qemu-system-aarch64 QEMU_TAG=8.2.2-isv0 ./scripts/qemu.sh --publish`
+- Until the image is rebuilt, `desktop.sh` still works on a machine whose public key is already baked into the shipped guest image.
 
 ## Generated files and change boundaries
 

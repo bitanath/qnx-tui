@@ -25,7 +25,7 @@ App           What it is                                                        
 ============  ========================================================================  =========================
 ``xman``      look up QNX specific utilities neatly formatted in Markdown                 GLiDE-2B
 ``cyclops``   Camera GUI with message passing alerts into ``slog2``                      Falcon-Perception-0.6B
-============  ========================================================================  ==========================
+============  ========================================================================  =========================
 
 ``qnx-tui`` itself is just a framework. You can use it to build apps using the below components library. Check out `apps/`_ to view our built examples and `scripts/build.sh`_ and `tests/desktop.sh`_ to run our apps. Use `scripts/qemu.sh` in order to build QEMU from scratch, which is needed to develop on MacOS with Apple Hypervisor that allows for hardware acceleration.
 
@@ -100,13 +100,10 @@ Click a screenshot to view the declarative HTML source for that example. You can
 
 
 +------------------+----------------+---------------+
-
 | |directory-tree| | |file-change|  | |bar-chart|   |
 +------------------+----------------+---------------+
-
 | |token-usage|    | |table|        | |heatmap|     |
 +------------------+----------------+---------------+
-
 | |radar|          | |line-chart|   | |pie-chart|   |
 +------------------+----------------+---------------+
 
@@ -164,13 +161,13 @@ The performance figures are recorded on a Macbook pro with Apple Silicon and are
 +===================+=====================+======================+
 | Falcon Perception | 0.5 fps             | 1.1 fps              |
 +-------------------+---------------------+----------------------+
-| Qwen 3.5-4B       | 106 tok/s prefill    | 114 tok/s prefill     |
+| Qwen 3.5-4B       | 106 tok/s prefill   | 114 tok/s prefill    |
 |                   | 27.2 tok/s decode   | 29.3 tok/s decode    |
 +-------------------+---------------------+----------------------+
-| LFM 2.6B          | 178.3 tok/s prefill  |  177.2 tok/s prefill  |
+| LFM 2.6B          | 178.3 tok/s prefill | 177.2 tok/s prefill  |
 |                   | 45.6 tok/s decode   | 57.4 tok/s decode    |
 +-------------------+---------------------+----------------------+
-| LFM 1.7B          | 259.9 tok/s prefill  | 297.3 tok/s prefill   |
+| LFM 1.7B          | 259.9 tok/s prefill | 297.3 tok/s prefill  |
 |                   | 73.2 tok/s decode   | 84.4 tok/s decode    |
 +-------------------+---------------------+----------------------+
 
@@ -278,6 +275,10 @@ Vendored third-party libraries and local patches
      - ``joexue/qemu-virt``
      - MIT, © 2024 Joe Xue
      - ``smp.c``: PSCI startup for ``-smp > 1``; ``gic_v3.c``: GICC callout only when a GICC base exists
+   * - **xman command DB** ``python/fixtures/dataset_qnx_commands.json``
+     - —
+     - Derived from the QNX SDP 8.0 Utilities Reference, © BlackBerry Limited
+     - help and syntax stored as derived Markdown, not page reproductions
 
 .. note::
 
@@ -310,4 +311,12 @@ The models are converted to GGUF by me where unavailable and inferenced using th
 | tracker for cyclops            | <https://github.com/HonglinChu/NanoTra | <https://github.com/HonglinChu/NanoT | <https://www.apache.org/licenses |
 |                                |ck>`_, ``python/nanotrack/``)           | rack>`_                              | /LICENSE-2.0>`_                  |
 +--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+
+.. _AGENTS.md: ./AGENTS.md
+.. _SKILLS.md: ./SKILLS.md
+.. _apps/: ./apps
+.. _apps/examples: ./apps/examples
+.. _interface/components: ./interface/components
+.. _scripts/build.sh: ./scripts/build.sh
+.. _tests/desktop.sh: ./tests/desktop.sh
 

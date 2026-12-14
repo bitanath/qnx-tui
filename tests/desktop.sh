@@ -18,6 +18,8 @@ QEMU_DIR="$QNX_ROOT/qemu"
 QEMU="$QEMU_DIR/bin/qemu-system-aarch64"
 QEMU_LIB="$QEMU_DIR/bin/lib"
 KEY="$QNX_ROOT/key/qemu-key"
+KEY_DIR="$QNX_ROOT/key"
+KEY_TFTP="$KEY_DIR/tftp"
 
 REGISTRY="${QEMU_REGISTRY:-ghcr.io/bitanath/qemu-system-aarch64}"
 TAG="${QEMU_TAG:-8.2.2-isv0}"
@@ -32,6 +34,17 @@ SCP="scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel
 guest() { $SSH "$@"; }
 say()   { printf '\033[1;31m==>\033[0m %s\n' "$*"; }
 die()   { echo "error: $*" >&2; exit 1; }
+
+# Generate the guest SSH keypair on first run and publish the public key so a fresh clone authenticates without shipping a private key.
+ensure_sshkey() {
+  mkdir -p "$KEY_DIR" "$KEY_TFTP"
+  if [ ! -s "$KEY" ] || [ ! -s "$KEY.pub" ]; then
+    say "Generating guest SSH key -> $KEY"
+    rm -f "$KEY" "$KEY.pub"
+    ssh-keygen -q -t ed25519 -N '' -C "qnx-tui" -f "$KEY"
+  fi
+  cp -f "$KEY.pub" "$KEY_TFTP/qemu-key.pub"
+}
 
 ensure_artifact() {
   if [ -x "$QEMU" ] && [ -d "$QEMU_LIB" ] \
@@ -67,6 +80,9 @@ ensure_artifact() {
 say "Ensuring GL QEMU + guest images"
 ensure_artifact
 
+say "Ensuring guest SSH key"
+ensure_sshkey
+
 say "Stopping any previous instance"
 pkill -f qemu-system-aarch64 2>/dev/null || true
 sleep 1
@@ -80,7 +96,7 @@ DYLD_LIBRARY_PATH="$QEMU_LIB" "$QEMU" \
   -device loader,file=ifs-jv-net.bin,addr=0x40200000,force-raw=true \
   -drive file=disk-qemu,if=none,id=drv0,format=raw -device virtio-blk-device,drive=drv0 \
   -device virtio-gpu-gl-device \
-  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::5900-:5900 \
+  -netdev user,id=net0,hostfwd=tcp::2222-:22,hostfwd=tcp::5900-:5900,tftp="$KEY_TFTP" \
   -device virtio-net-device,netdev=net0 \
   -display egl-headless,gl=es \
   -serial file:"$SERIAL" -daemonize -pidfile "$PIDFILE"
@@ -91,7 +107,7 @@ for i in $(seq 1 60); do
   if guest "echo UP" >/dev/null 2>&1; then say "    guest up after $((i*2))s"; break; fi
   sleep 2
 done
-guest "echo UP" >/dev/null 2>&1 || die "guest did not come up; see $SERIAL"
+guest "echo UP" >/dev/null 2>&1 || die "guest did not accept our key — rebuild the guest image with sshkey-inject-guest.patch (see $SERIAL)"
 
 # ---------------------------------------------------------------------------
 say "Starting guest graphics stack (drm-virtio + Screen/gles2blt + io-hid)"

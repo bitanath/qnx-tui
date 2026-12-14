@@ -27,4 +27,5 @@ zig-out/
 .DS_Store
 /*.md
 !/AGENTS.md
+!/SKILLS.md
 .env

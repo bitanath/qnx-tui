@@ -1,0 +1,47 @@
+From: qnx-tui <noreply@qnx-tui>
+Subject: [PATCH] guest: accept a host-provided SSH key over QEMU user-net TFTP
+
+tests/desktop.sh generates $QNX_ROOT/key/qemu-key and serves the public key via
+QEMU's user-net TFTP (tftp=$QNX_ROOT/key/tftp). This hook makes the guest accept
+that key, so a fresh clone can ssh/scp in without shipping a private key.
+
+Apply to the guest image build, rebuild the IFS, and republish:
+
+    cd "${QNX_DESKTOP:-$QNX_ROOT/sdp-desktop}"
+    patch -p1 < <repo>/sshkey-inject-guest.patch
+    # rebuild ifs-jv-net.bin, then:
+    ./scripts/qemu.sh --publish
+
+Runs before sshd, fetches tftp://10.0.2.2/qemu-key.pub with curl, and appends it
+to /data/home/root/.ssh/authorized_keys (root's home, on the writable /data
+partition).
+
+---
+--- a/host/common/mkqnximage/inputs/startup.sh	2026-12-14 19:22:11
++++ b/host/common/mkqnximage/inputs/startup.sh	2026-12-14 19:22:11
+@@ -113,6 +113,25 @@
+ #endif
+ start_net.sh
+ 
++# qnx-tui: fetch the host-provided SSH key over the QEMU user-net TFTP share
++# (tests/desktop.sh serves $QNX_ROOT/key/tftp) and add it to root's authorized_keys
++# (root's home is /data/home/root, on the writable /data partition), so a fresh
++# clone can ssh/scp in without shipping a private key.
++i=0
++while [ "$i" -lt 20 ]; do
++    if command -v curl >/dev/null 2>&1 && curl -fsS -m 5 tftp://10.0.2.2/qemu-key.pub > /tmp/qnx-tui-hostkey.pub 2>/dev/null && [ -s /tmp/qnx-tui-hostkey.pub ]; then
++        break
++    fi
++    i=$((i + 1))
++    sleep 1
++done
++if [ -s /tmp/qnx-tui-hostkey.pub ]; then
++    mkdir -p /data/home/root/.ssh
++    if ! grep -qF "$(cat /tmp/qnx-tui-hostkey.pub)" /data/home/root/.ssh/authorized_keys 2>/dev/null; then
++        cat /tmp/qnx-tui-hostkey.pub >> /data/home/root/.ssh/authorized_keys
++    fi
++    chmod 600 /data/home/root/.ssh/authorized_keys
++fi
+ echo "---> Starting sshd"
+ if [ ! -f /data/var/ssh/ssh_host_rsa_key ]; then
+     ssh-keygen -q -t rsa -N '' -f /data/var/ssh/ssh_host_rsa_key
