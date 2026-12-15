@@ -7,11 +7,12 @@ source "$(cd "$(dirname "$0")/.." && pwd)/tests/lib.sh"
 usage() { printf 'usage: %s [--app xman|cyclops]... [--clean]\n' "$0" >&2; exit 2; }
 
 APP_NAMES=(xman cyclops)
-app_model() { case "$1" in xman) printf 'GLIDE2B' ;; cyclops) printf 'FALCON' ;; *) printf 'LFM' ;; esac; }
+app_model() { case "$1" in xman) printf 'QWEN' ;; cyclops) printf 'FALCON' ;; *) printf 'LFM' ;; esac; }
 
 model_fields() {
   case "$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')" in
     LFM)      printf 'LFM LFM3-1.7B-Q5_K_M.gguf' ;;
+    QWEN)     printf 'qwen Qwen-3.5-2B-GRAFT.gguf' ;;
     GLIDE2B)  printf 'GLiDE-2B GLiDE-2B-Q5_K_M.gguf' ;;
     FALCON)   printf 'FALCON Falcon-Perception-0.6B-F16.gguf' ;;
     *) return 1 ;;
@@ -35,7 +36,7 @@ qnx-tui build — QNX aarch64le only. No host build, no other target, ever.
 Builds both apps by default. Each app gets its own GGUF **baked into the executable**:
 
   cyclops  open-vocabulary camera        Falcon-Perception-0.6B + LFM + NanoTrack
-  xman     view text/documents + command lookup   GLiDE-2B
+  xman     view text/documents + command lookup   Qwen3.5-2B (+linear decision head)
 
 Use `--app NAME` to build only one app; it may be repeated to select both explicitly.
 The script does not download models: scripts/download.sh does that.
@@ -107,9 +108,29 @@ fi
   "$ROOT/python/venv/bin/pip" install -q -r "$ROOT/python/requirements.txt"
 }
 
+# Require the frozen, validated graft; never silently fall back to a base LLM.
+# QNX_XMAN_MODEL can point at another copy of the same artifact.
+if printf '%s\n' "${APPS[@]}" | grep -qx xman; then
+  XMAN_MODEL="${QNX_XMAN_MODEL:-Qwen-3.5-2B-GRAFT.gguf}"
+  if [ -z "${QNX_XMAN_MODEL:-}" ] && [ ! -f "$ROOT/$XMAN_MODEL" ]; then
+    XMAN_MODEL="interface/build/qwen-head/Qwen-3.5-2B-GRAFT.gguf"
+  fi
+  case "$XMAN_MODEL" in /*) XMAN_PATH="$XMAN_MODEL" ;; *) XMAN_PATH="$ROOT/$XMAN_MODEL" ;; esac
+  [ -f "$XMAN_PATH" ] || die "missing Qwen graft: run ./scripts/download.sh QWEN or set QNX_XMAN_MODEL"
+  python3 - "$XMAN_PATH" <<'PY'
+import hashlib, sys
+h = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for chunk in iter(lambda: f.read(1 << 22), b""):
+        h.update(chunk)
+if h.hexdigest() != "b4fd68e7362d65a7bdb938a56b4457f1ee3ee4901aa21f15342740ab48b57322":
+    raise SystemExit("xman requires the frozen Qwen graft; model checksum mismatch")
+PY
+fi
+
 step 1/9 "clean: removing whatever a previous build generated"
 rm -rf "$B/obj" "$B/st-src" "$B"/*.zig "$ZLIB" "$U/src/z_tables.zig"
-for n in "${APP_NAMES[@]}"; do rm -rf "$B/$n"; done
+for n in "${APPS[@]}"; do rm -rf "$B/$n"; done
 mkdir -p "$B" "$B/obj" "$B/bin"
 rm -f "$B/bin/qnx-tui_$ARCH" "$B/bin/qnx-tui_selftest_$ARCH"
 echo "   cleared objects, generated views, libraries/zig-lib, uucode tables (bin/ kept)"
@@ -219,7 +240,7 @@ for n in "${APPS[@]}"; do
   echo "   $n (self-contained app, model $am)"
   case "$n" in
     xman)
-      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views \
+      ROOT_DEPS=( --dep agents --dep build_opts --dep model --dep dsl --dep views --dep llms \
         --dep scene --dep terminal --dep session --dep components --dep kits \
         --dep width --dep table_format --dep intent )
       MORE=( "${OT_CORE[@]}" "${SCENE_MODULES[@]}" )
@@ -328,8 +349,9 @@ bake_multi() { # bake_multi <bin-name> name1 gguf1 [name2 gguf2 ...] -> ELTHBLB2
   local bin="$B/bin/$1_$ARCH"; shift
   local args=()
   while [ $# -ge 2 ]; do
-    local gguf="$ROOT/$2"
-    require_model "$2"
+    local gguf
+    case "$2" in /*) gguf="$2" ;; *) gguf="$ROOT/$2" ;; esac
+    [ -f "$gguf" ] || die "model missing: $gguf — run ./scripts/download.sh"
     printf '   %s <- %s (as "%s")\n' "$1" "$2" "$1"
     args+=("$1" "$gguf")
     shift 2
@@ -379,10 +401,11 @@ for n in "${APPS[@]}"; do
     read -r _ falconfile <<<"$(model_fields FALCON)"
     bake_multi cyclops lfm "$lfmfile" falcon "$falconfile" nanotrack "python/nanotrack/nanotrack_v3.bin"
   elif [ "$n" = xman ]; then
-    # GLiDE-2B ("glide") selects the utility; command output is deterministic.
-    # "cmds" is the embedded command database.
-    read -r _ amfile <<<"$(model_fields GLIDE2B)"
-    bake_multi xman glide "$amfile" cmds "python/fixtures/dataset_qnx_commands.json"
+    # One unchanged Qwen backbone serves decision and translation. No separate
+    # GLiDE/LFM backbone is baked; cmds remains the trusted command database.
+    # JSONL viewer samples live in apps/examples/download and are synced by
+    # desktop.sh; only the trusted command database is baked into xman.
+    bake_multi xman qwen "$XMAN_MODEL" cmds "python/fixtures/dataset_qnx_commands.json"
   else
     read -r _ amfile <<<"$(model_fields "$(app_model "$n")")"
     bake "$n" "$amfile"

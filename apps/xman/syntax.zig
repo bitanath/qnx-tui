@@ -6,6 +6,10 @@ const tf = @import("table_format");
 pub const Run = struct { bytes: []const u8, fg: dsl.Color, attrs: u32 = 0 };
 pub const Line = []const Run;
 
+pub fn isInlineCodeRun(run: Run) bool {
+    return std.meta.eql(run.fg, C_STR);
+}
+
 //MARK: - A small One-Dark-ish palette.
 const C_KW = dsl.rgb(0xc7, 0x92, 0xea, 0xff);
 const C_STR = dsl.rgb(0xa6, 0xe3, 0xa1, 0xff);
@@ -97,7 +101,7 @@ pub fn detect(path: []const u8) Lang {
     if (eqlExt(ext, "js") or eqlExt(ext, "mjs") or eqlExt(ext, "jsx")) return .js;
     if (eqlExt(ext, "ts") or eqlExt(ext, "tsx")) return .ts;
     if (eqlExt(ext, "sh") or eqlExt(ext, "bash") or eqlExt(ext, "zsh")) return .sh;
-    if (eqlExt(ext, "json") or eqlExt(ext, "jsonc")) return .json;
+    if (eqlExt(ext, "json") or eqlExt(ext, "jsonc") or eqlExt(ext, "jsonl")) return .json;
     if (eqlExt(ext, "toml")) return .toml;
     if (eqlExt(ext, "yaml") or eqlExt(ext, "yml")) return .yaml;
     if (eqlExt(ext, "mk") or eqlExt(ext, "make")) return .make;
@@ -567,6 +571,18 @@ pub fn inlineMd(arena: std.mem.Allocator, s: []const u8, base: dsl.Color, runs: 
 fn findRun(runs: []const Run, text: []const u8) ?Run {
     for (runs) |run| if (std.mem.eql(u8, run.bytes, text)) return run;
     return null;
+}
+
+test "JSONL uses the JSON syntax highlighter" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const lang = detect("events.JSONL");
+    try std.testing.expectEqual(Lang.json, lang);
+    const lines = try highlight(a, lang, "{\n  \"name\": \"xman\",\n  \"count\": 2,\n  \"ok\": true\n}");
+    try std.testing.expectEqual(C_STR, findRun(lines[1], "\"name\"").?.fg);
+    try std.testing.expectEqual(C_NUM, findRun(lines[2], "2").?.fg);
+    try std.testing.expectEqual(C_LIT, findRun(lines[3], "true").?.fg);
 }
 
 test "inline Markdown renders emphasis, strike, code, links, and nesting" {

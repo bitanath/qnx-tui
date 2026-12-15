@@ -107,31 +107,11 @@ const summary = try llms.run(allocator, io, model, .{
 
 The actual streaming sink pattern is in `interface/app/main.zig` (`PrintSink`) and `apps/cyclops/cyclops.zig` (`CollectSink`). Token chunks are borrowed for the duration of `emit`; copy them if they must outlive the callback. For UI apps, let the worker own generation and send tokens/results through a bounded queue or a synchronized snapshot; mutate UI scene state on the render thread. Only Q5_KM, Q8_0 and F16 quantizations are supported as of now.
 
-### Decision-only Text (GLiDE - Qwen 3.5 based)
+### Decision Heads
 
-Use `agents.model_decision` for structured choices; decision checkpoints are not necessarily usable for normal text generation. It accepts a **sentinel-terminated JSON request** containing one state string and a question with labelled criteria, then writes one probability per criterion to the output buffer. The return value is the number of scores and a negative value indicates an error.
+Use `agents.model_decision` for structured choices. It accepts a sentinel-terminated JSON request containing a state and labelled criteria, then returns one score per option. The current xman head is a GLiDE-derived `cls.output.weight` graft on Qwen3.5-2B; its reproducible fitting, evaluation, and graft tools live in `python/plato-key/`. Qwen's other weights and generation behavior remain unchanged, and no separate GLiDE backbone is baked in. `agents.model_decision_score` handles simple prompt/options tasks; `model_is_decision` checks for a supported decision head. Treat scores as suggestions, not authorization for dangerous actions.
 
-```json
-{
-  "state": "temperature=78; pressure=normal",
-  "questions": {
-    "alert": {
-      "type": "choice",
-      "instructions": "Is attention required?",
-      "criteria": {
-        "A": "alert",
-        "B": "no alert"
-      }
-    }
-  }
-}
-```
-
-In Zig, create the decision model with `agents.model_create_ex_named("glide", system_z, token_limit, 0.0, 0.0, 0)`, convert the request to a zero-terminated slice (`allocator.dupeSentinel(u8, json, 0)`), and call `agents.model_decision(model, request.ptr, &scores, scores.len)`. Choose the highest probability and apply an application-defined confidence/margin policy; do not treat a model score as an authorization to perform a dangerous action.
-
-For a simple preformatted prompt/options task, `agents.model_decision_score(model, prompt_z, option_count, temperature, &scores)` is also available. `model_is_decision` can distinguish decision models where the app accepts more than one model type.
-
-Pair GLiDE with an LLM when the app needs a readable explanation or a grounded composed response: let the decision model select/route, then pass the selected outcome plus trusted application state to `llms.run`. Keep the decision result explicit; do not ask a decision-only model to generate prose.
+Pair decision selection with `llms.run` when a readable explanation is needed. Keep the selected outcome explicit and provide trusted application state to generation; do not ask a decision head to generate prose.
 
 ### Autoregressive Vision (Falcon-Perception)
 
@@ -172,7 +152,7 @@ The default app model is selected at build time. To use several models in one pr
 ## Build, deploy, and validation
 
 ```sh
-./scripts/download.sh <model>              # LFM, GLiDE2B, or FALCON; omit to fetch all models that we use currently in this repo
+./scripts/download.sh <model>              # LFM, GLiDE2B (legacy/not baked), or FALCON; omit to fetch all models that we use currently in this repo
 ./scripts/build.sh --app <name>            # QNX aarch64le cross-build woot and omitting a name build the default xman and cyclops apps
 ./tests/desktop.sh                         # start QEMU desktop and install built apps
 open vnc://localhost:5900                  # view desktop (password: qnx) to inspect or test as the end user
@@ -264,6 +244,7 @@ _Before finishing an app change:_
 | LLM helper              | `interface/app/llms.zig`                                                  |
 | Build + baking          | `scripts/build.sh`                                                        |
 | Model download          | `scripts/download.sh`                                                     |
+| Plato's Key head fitting | `python/plato-key/`                                                       |
 | Shared test lib         | `tests/lib.sh`                                                            |
 | Desktop + deploy        | `tests/desktop.sh`                                                        |
 | Cyclops install         | `apps/cyclops/install/install.sh`                                         |

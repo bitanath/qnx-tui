@@ -1,6 +1,8 @@
 // TODO: - Default is always a paged view like TUI interface
 const std = @import("std");
 const dsl = @import("dsl");
+const agents = @import("agents");
+const llms = @import("llms");
 const components = @import("components");
 const width = @import("width");
 const terminal = @import("terminal");
@@ -24,9 +26,175 @@ pub const Options = struct {
     alert: ?Alert = null,
     justify: bool = false,
     source_pages: []const SourcePage = &.{},
+    md: []const u8 = "", // Original command help, file text, or extracted document.
+    translation_markdown: bool = true,
+    translation_status: []const u8 = "",
+    model_name: []const u8 = "qwen",
+    translation_enabled: bool = true,
+    translation_language: syntax.Lang = .plain,
+    translation_policy: TranslationPolicy = .prose,
 };
 
+pub const TranslationPolicy = enum { prose, markdown, command_help, document, json };
+
+pub const Language = struct { name: []const u8, label: []const u8 };
+
+const LANGS = [_]Language{
+    .{ .name = "", .label = "English" },
+    .{ .name = "French", .label = "Français" },
+    .{ .name = "German", .label = "Deutsch" },
+    .{ .name = "Spanish", .label = "Español" },
+    .{ .name = "Italian", .label = "Italiano" },
+};
+
+const TRANSLATE_BASE: [:0]const u8 = "You are a professional technical translator. Translate the COMPLETE supplied page into the requested language. Output only the translation, with no commentary, explanation, or summary. Do not omit any content.";
+
+fn translationSystem(policy: TranslationPolicy) []const u8 {
+    return switch (policy) {
+        .prose => TRANSLATE_BASE ++ " Preserve paragraph and line-break structure. Leave literal command names, code, and option tokens such as -v, -W, and --help unchanged.",
+        .markdown => TRANSLATE_BASE ++ " Translate prose and heading text. Preserve Markdown syntax, heading levels, table/list structure, code spans and fenced code exactly. Keep literal command names and option tokens such as -v, -W, and --help unchanged.",
+        .command_help => TRANSLATE_BASE ++ " Translate all help prose, headings, and option descriptions. Preserve the Markdown/document structure, code blocks and command names. Copy every option token (for example -v, -W, --help) exactly; never drop, alter, or invent flags.",
+        .document => TRANSLATE_BASE ++ " Translate all readable content, including headings, captions, table cells, and footnotes. Preserve heading hierarchy, paragraph/table/list structure, ordering, numbering, and code formatting.",
+        .json => TRANSLATE_BASE ++ " Translate human-readable JSON string values, while preserving JSON/JSONL syntax, object keys, punctuation, numbers, booleans, and null values. Return only the translated JSON content.",
+    };
+}
+
+const TRANSLATION_MAX_TOKENS: usize = 1024;
+
+const Xlate = struct {
+    allocator: std.mem.Allocator = std.heap.page_allocator,
+    thread: ?std.Thread = null,
+    refs: std.atomic.Value(usize) = std.atomic.Value(usize).init(2),
+    cancel: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    ok: bool = false,
+    lang: []const u8 = "",
+    source: []const u8 = "",
+    model_name: []const u8 = "",
+    page: PageId = .{ .source_page = false, .index = 0 },
+    policy: TranslationPolicy = .prose,
+    tokens_generated: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
+    tokens_requested: usize = TRANSLATION_MAX_TOKENS,
+    failure: []const u8 = "Translation failed; original text retained",
+    out: std.ArrayList(u8) = .empty,
+
+    fn create(a: std.mem.Allocator, source: []const u8, model_name: []const u8, lang: []const u8, page: PageId, policy: TranslationPolicy) !*Xlate {
+        const x = try a.create(Xlate);
+        errdefer a.destroy(x);
+        const owned_source = try a.dupe(u8, source);
+        errdefer a.free(owned_source);
+        const owned_model = try a.dupe(u8, model_name);
+        x.* = .{ .allocator = a, .source = owned_source, .model_name = owned_model, .lang = lang, .page = page, .policy = policy };
+        return x;
+    }
+
+    fn release(self: *Xlate) void {
+        if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        const a = self.allocator;
+        a.free(self.source);
+        a.free(self.model_name);
+        self.out.deinit(a);
+        a.destroy(self);
+    }
+};
+
+const XlateJob = struct { x: *Xlate, io: std.Io };
+
+var g_model: ?llms.Model = null;
+var g_model_tried: bool = false;
+var g_model_busy: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
+extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
+
+/// The shared blob loader falls back to the baked model when an env path cannot
+/// be mapped. xman treats an explicit, invalid override as an error instead.
+/// Call only before the pager opens or on its inference worker, never UI/render.
+pub fn modelOverrideValid() bool {
+    const path = std.c.getenv("QNX_AGENT_MODEL_QWEN") orelse return true;
+    const fd = open(path, 0);
+    if (fd < 0) return false;
+    defer _ = std.c.close(fd);
+    var magic: [4]u8 = undefined;
+    return std.c.read(fd, &magic, magic.len) == magic.len and std.mem.eql(u8, &magic, "GGUF");
+}
+
+fn ensureModel(name: []const u8) ?llms.Model {
+    if (std.mem.eql(u8, name, "qwen") and !modelOverrideValid()) return null;
+    if (g_model) |m| return m;
+    if (g_model_tried) return null;
+    g_model_tried = true;
+    // The named-blob cache retains its key; keep custom keys alive for the
+    // process lifetime instead of freeing them after model creation.
+    const z: [:0]const u8 = if (std.mem.eql(u8, name, "qwen")) "qwen" else
+        std.heap.page_allocator.dupeSentinel(u8, name, 0) catch return null;
+    g_model = agents.model_create_ex_named(z.ptr, TRANSLATE_BASE.ptr, @intCast(TRANSLATION_MAX_TOKENS), 0.0, 0.9, 40);
+    if (g_model) |m| {
+        agents.model_set_think(m, false);
+        agents.model_set_sampling(m, 1.1, 64, 0, 7);
+    }
+    return g_model;
+}
+
+fn xlateWorker(job: XlateJob) void {
+    defer job.x.release();
+    defer job.x.done.store(true, .release);
+    const gpa = std.heap.page_allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+
+    // A dismissed pager may still be cancelling its worker while another opens.
+    // Serialize shared-model access off the UI thread, including model loading.
+    while (g_model_busy.cmpxchgStrong(false, true, .acquire, .monotonic) != null) {
+        if (job.x.cancel.load(.acquire)) return;
+        std.Io.sleep(job.io, .fromMilliseconds(2), .awake) catch return;
+    }
+    defer g_model_busy.store(false, .release);
+    if (job.x.cancel.load(.acquire)) return;
+    const model = ensureModel(job.x.model_name) orelse {
+        job.x.failure = "Qwen model could not load; original text retained";
+        return;
+    };
+
+    // Keep each request within the model's 4096-token context; never silently
+    // translate only a prefix of a large file or publish truncated output.
+    if (job.x.source.len > 12000) {
+        job.x.failure = "Text too long; translate a smaller file or excerpt";
+        return;
+    }
+    const system = translationSystem(job.x.policy);
+    const system_z = a.dupeSentinel(u8, system, 0) catch return;
+    const user = std.fmt.allocPrintSentinel(a, "Translate this complete page into {s}.\n\n{s}", .{ job.x.lang, job.x.source }, 0) catch return;
+    const messages = [_]llms.ChatMessageC{.{ .role = "user", .content = user.ptr }};
+    if (!(agents.model_chat_fits(model, &messages, system, TRANSLATION_MAX_TOKENS) catch return)) {
+        job.x.failure = "Text exceeds translation context; original text retained";
+        return;
+    }
+    if (job.x.cancel.load(.acquire)) return;
+    agents.model_reset_cache(model);
+    const stream = agents.stream_start_model_ex(model, &messages, messages.len, system_z.ptr, "", @intCast(TRANSLATION_MAX_TOKENS), 0.0, 0.9, 40) orelse return;
+    defer agents.stream_free(stream); // Cancellation/join happens on the worker.
+    var buf: [8192]u8 = undefined;
+    while (!job.x.cancel.load(.acquire)) {
+        const n = agents.stream_poll(stream, &buf, buf.len);
+        job.x.tokens_generated.store(agents.stream_generated_tokens(stream), .release);
+        if (n == -2) return;
+        if (n == -1) {
+            if (agents.stream_hit_length_limit(stream)) {
+                job.x.failure = "Translation exceeded output limit; original text retained";
+                return;
+            }
+            job.x.ok = job.x.out.items.len != 0;
+            return;
+        }
+        if (n == 0) {
+            std.Io.sleep(job.io, .fromMilliseconds(2), .awake) catch return;
+        } else job.x.out.appendSlice(gpa, buf[0..@intCast(n)]) catch return;
+    }
+}
+
 const bg = dsl.rgb(0x0a, 0x0a, 0x0a, 0xff);
+const ink = dsl.rgb(0xee, 0xee, 0xee, 0xff);
 const dim = dsl.rgb(0x6b, 0x72, 0x80, 0xff);
 const accent = dsl.rgb(0xfa, 0xb2, 0x83, 0xff);
 const faint = dsl.rgb(0x3a, 0x3a, 0x3a, 0xff);
@@ -39,7 +207,22 @@ fn isListBlock(text: []const u8) bool {
     return i > 0 and i + 1 < text.len and (text[i] == '.' or text[i] == ')') and text[i + 1] == ' ';
 }
 
-pub const SourcePage = struct { title: []const u8, lines: []const syntax.Line };
+pub const SourcePage = struct { title: []const u8, markdown: []const u8 = "", lines: []const syntax.Line };
+
+const PageId = struct {
+    source_page: bool,
+    index: usize,
+
+    fn eql(a: PageId, b: PageId) bool {
+        return a.source_page == b.source_page and a.index == b.index;
+    }
+};
+
+const TranslatedPage = struct { id: PageId, disp: []const Disp };
+
+fn displayTokenCount(generated: usize, specified: usize) usize {
+    return @min(generated, specified);
+}
 
 const ALERT_ROWS: usize = 3;
 
@@ -202,6 +385,50 @@ fn wrapAll(arena: std.mem.Allocator, lines: []const syntax.Line, content_w: usiz
     return out.toOwnedSlice(arena);
 }
 
+fn pagerPageText(a: std.mem.Allocator, lines: []const syntax.Line, disp: []const Disp, page_index: usize, body_h: usize, markdown: bool) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    const start = @min(page_index * body_h, disp.len);
+    const end = @min(start + body_h, disp.len);
+    var previous: ?usize = null;
+    var in_fenced_code = false;
+    for (disp[start..end]) |row| {
+        if (previous != null and previous.? == row.logical) continue;
+        previous = row.logical;
+        if (row.logical >= lines.len) continue;
+        const line = lines[row.logical];
+        const rendered_code = markdown and line.len != 0 and std.mem.startsWith(u8, line[0].bytes, "│ ");
+        if (rendered_code) {
+            var content_len: usize = 0;
+            for (line, 0..) |styled, i| content_len += if (i == 0) styled.bytes.len -| "│ ".len else styled.bytes.len;
+            if (content_len == 0) continue; // renderMarkdown's trailing empty code row is not source content.
+            if (!in_fenced_code) {
+                try out.appendSlice(a, "```text\n");
+                in_fenced_code = true;
+            }
+            for (line, 0..) |styled, i| {
+                const bytes = if (i == 0) styled.bytes["│ ".len..] else styled.bytes;
+                try out.appendSlice(a, bytes);
+            }
+            try out.append(a, '\n');
+        } else {
+            if (in_fenced_code) {
+                try out.appendSlice(a, "```\n");
+                in_fenced_code = false;
+            }
+            for (line) |styled| {
+                if (markdown and syntax.isInlineCodeRun(styled)) {
+                    try out.append(a, '`');
+                    try out.appendSlice(a, styled.bytes);
+                    try out.append(a, '`');
+                } else try out.appendSlice(a, styled.bytes);
+            }
+            try out.append(a, '\n');
+        }
+    }
+    if (in_fenced_code) try out.appendSlice(a, "```\n");
+    return out.toOwnedSlice(a);
+}
+
 fn appendStyled(a: std.mem.Allocator, bytes: *std.ArrayList(u8), chunks: *std.ArrayList(dsl.StyledTextChunk), b: []const u8, fg: dsl.Color, attrs: u32) !void {
     if (b.len == 0) return;
     try bytes.appendSlice(a, b);
@@ -243,11 +470,16 @@ fn render(
     var fc: std.ArrayList(dsl.StyledTextChunk) = .empty;
     const page = try std.fmt.allocPrint(fa, " Page {d}/{d}", .{ current_page, pages });
     try appendStyled(fa, &fb, &fc, page, dim, 0);
+    // Put progress/errors before navigation so they remain visible on narrow terminals.
+    if (o.translation_status.len != 0) try appendStyled(fa, &fb, &fc, o.translation_status, accent, 0);
     try appendStyled(fa, &fb, &fc, "    ↑↓ scroll", faint, 0);
     try appendStyled(fa, &fb, &fc, "    prev ←", accent, dsl.Attr.bold);
     try appendStyled(fa, &fb, &fc, "    next →", accent, dsl.Attr.bold);
     if (o.paste.len != 0) {
         try appendStyled(fa, &fb, &fc, "    Enter [show command]", accent, dsl.Attr.bold);
+    }
+    if (o.translation_enabled and o.md.len != 0) {
+        try appendStyled(fa, &fb, &fc, "    Ctrl+T Translate", accent, dsl.Attr.bold);
     }
     try appendStyled(fa, &fb, &fc, "    Esc/Ctrl+Q quit", dim, 0);
     try ui.setStyledText(footer_node, fb.items, fc.items);
@@ -255,26 +487,248 @@ fn render(
 
 const PagerCtx = struct {
     ui: *dsl.Ui,
+    root: dsl.Node,
     body_node: dsl.Node,
     footer_node: dsl.Node,
+    modal_index: u32,
     disp: []const Disp,
     source_ranges: []const PageRange,
     o: Options,
+    io: std.Io,
+    arena: std.mem.Allocator,
+    content_w: usize,
     body_h: usize,
     pages: usize,
     max_top: usize,
     offset: usize = 0,
     source_index: usize = 0,
     paste: bool = false,
+    modal: bool = false,
+    lang_sel: usize = 0,
+    overlay: ?dsl.Node = null,
+    progress_overlay: ?dsl.Node = null,
+    progress_view: views.progress.Views = .{},
+    lg: views.langue.Views = .{},
+    xlate: ?*Xlate = null,
+    translated_page: ?TranslatedPage = null,
+    translated_offset: usize = 0,
 
     fn redraw(self: *PagerCtx, s: *session.Session) void {
+        if (self.modal) self.updateModal(s);
         const source_page = self.source_ranges.len != 0;
-        const range = if (source_page) self.source_ranges[self.source_index] else PageRange{ .start = 0, .end = self.disp.len };
         const current_page = if (source_page) self.source_index + 1 else @min(self.offset / self.body_h + 1, self.pages);
+        const page_id = self.currentPageId();
+        if (self.translated_page) |translated| {
+            if (translated.id.eql(page_id)) {
+                render(self.ui, s.scratch(), self.body_node, self.footer_node, translated.disp, 0, translated.disp.len, self.translated_offset, self.body_h, current_page, self.pages, self.o) catch {};
+                return;
+            }
+        }
+        const range = if (source_page) self.source_ranges[self.source_index] else PageRange{ .start = 0, .end = self.disp.len };
         render(self.ui, s.scratch(), self.body_node, self.footer_node, self.disp, range.start, range.end, self.offset, self.body_h, current_page, self.pages, self.o) catch {};
     }
 
+    fn currentPageId(self: *const PagerCtx) PageId {
+        if (self.source_ranges.len != 0) return .{ .source_page = true, .index = self.source_index };
+        return .{ .source_page = false, .index = @min(self.offset / self.body_h, self.pages - 1) };
+    }
+
+    fn showingTranslation(self: *const PagerCtx) bool {
+        const translated = self.translated_page orelse return false;
+        return translated.id.eql(self.currentPageId());
+    }
+
+    fn viewOffset(self: *const PagerCtx) usize {
+        return if (self.showingTranslation()) self.translated_offset else self.offset;
+    }
+
+    fn setViewOffset(self: *PagerCtx, value: usize) void {
+        if (self.showingTranslation()) {
+            self.translated_offset = value;
+        } else {
+            self.offset = value;
+        }
+    }
+
+    fn pageText(self: *PagerCtx, a: std.mem.Allocator, id: PageId) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        if (id.source_page) {
+            const page = self.o.source_pages[id.index];
+            if (page.markdown.len != 0) return page.markdown;
+            for (page.lines) |line| {
+                for (line) |styled| try out.appendSlice(a, styled.bytes);
+                try out.append(a, '\n');
+            }
+            return out.toOwnedSlice(a);
+        }
+
+        return pagerPageText(a, self.o.lines, self.disp, id.index, self.body_h, self.o.translation_markdown);
+    }
+
+    fn openProgress(self: *PagerCtx, s: *session.Session) !void {
+        const size = terminal.size();
+        const overlay = try self.ui.node(.box, self.root, self.modal_index);
+        errdefer self.ui.destroy(overlay);
+        try self.ui.setPositionAbsolute(overlay);
+        try self.ui.setZIndex(overlay, 300);
+        try self.ui.setWidth(overlay, dsl.Dim.cells(@floatFromInt(size.w)));
+        try self.ui.setHeight(overlay, dsl.Dim.cells(@floatFromInt(size.h)));
+        try self.ui.setFlexDirection(overlay, .column);
+        try self.ui.setJustifyContent(overlay, .center);
+        try self.ui.setAlignItems(overlay, .center);
+        self.progress_overlay = overlay;
+        self.progress_view = .{};
+        errdefer {
+            self.progress_overlay = null;
+            self.progress_view = .{};
+        }
+        try self.refreshProgressView(s);
+    }
+
+    fn advanceProgress(self: *PagerCtx, s: *session.Session) void {
+        if (self.progress_overlay == null) return;
+        self.refreshProgressView(s) catch {};
+    }
+
+    fn refreshProgressView(self: *PagerCtx, s: *session.Session) !void {
+        const overlay = self.progress_overlay orelse return error.NoProgressOverlay;
+        if (self.progress_view.root) |old| self.ui.destroy(old);
+        self.progress_view = .{};
+        const x = self.xlate orelse return error.NoTranslation;
+        const a = s.scratch();
+        const generated = displayTokenCount(x.tokens_generated.load(.acquire), x.tokens_requested);
+        _ = try views.progress.build(self.ui, overlay, 0, a, .{
+            .generated = try std.fmt.allocPrint(a, "{d}", .{generated}),
+            .specified = try std.fmt.allocPrint(a, "{d}", .{x.tokens_requested}),
+        }, &self.progress_view);
+    }
+
+    fn closeProgress(self: *PagerCtx) void {
+        if (self.progress_overlay) |node| self.ui.destroy(node);
+        self.progress_overlay = null;
+        self.progress_view = .{};
+    }
+
+    fn updateModal(self: *PagerCtx, s: *session.Session) void {
+        const a = s.scratch();
+        const nodes = [_]?dsl.Node{ self.lg.lg_0, self.lg.lg_1, self.lg.lg_2, self.lg.lg_3, self.lg.lg_4 };
+        for (nodes, 0..) |maybe, i| {
+            const n = maybe orelse continue;
+            const on = i == self.lang_sel;
+            var buf: [64]u8 = undefined;
+            const txt = std.fmt.bufPrint(&buf, "{s} {s}", .{ if (on) "(●)" else "( )", LANGS[i].label }) catch continue;
+            const color = if (on) accent else dsl.rgb(0xee, 0xee, 0xee, 0xff);
+            self.ui.setFgAttrText(n, a.dupe(u8, txt) catch txt, color, if (on) dsl.Attr.bold else dsl.Attr.none) catch {};
+        }
+    }
+
+    fn openModal(self: *PagerCtx, s: *session.Session) void {
+        const size = terminal.size();
+        const a = s.scratch();
+        self.lang_sel = 0;
+        self.closeModal();
+        self.lg = .{};
+        const nodes = components.modal.build(self.ui, self.root, self.modal_index, a, .{
+            .title = "Translate text",
+            .width = 46,
+            .height = 12,
+            .cols = size.w,
+            .rows = size.h,
+            .background = bg,
+            .focus_ring = accent,
+            .primary = accent,
+        }) catch {
+            self.o.translation_status = "  Could not open language selector";
+            return;
+        };
+        self.overlay = nodes.overlay;
+        _ = views.langue.build(self.ui, nodes.panel, 1, a, .{}, &self.lg) catch {
+            self.closeModal();
+            self.o.translation_status = "  Could not build language selector";
+            return;
+        };
+        self.modal = true;
+    }
+
+    fn closeModal(self: *PagerCtx) void {
+        self.modal = false;
+        if (self.overlay) |o| {
+            self.ui.destroy(o);
+            self.overlay = null;
+        }
+    }
+
+    fn startTranslation(self: *PagerCtx, s: *session.Session) void {
+        if (self.lang_sel == 0) {
+            self.translated_page = null;
+            self.translated_offset = 0;
+            self.o.translation_status = "";
+            self.redraw(s);
+            return;
+        }
+        const page_id = self.currentPageId();
+        const source = self.pageText(s.scratch(), page_id) catch {
+            self.o.translation_status = "  Could not read the current page";
+            self.redraw(s);
+            return;
+        };
+        if (source.len > 12000) {
+            self.o.translation_status = "  Text too long; translate a smaller file/excerpt";
+            self.redraw(s);
+            return;
+        }
+        const x = Xlate.create(std.heap.page_allocator, source, self.o.model_name, LANGS[self.lang_sel].name, page_id, self.o.translation_policy) catch {
+            self.o.translation_status = "  Could not allocate translation request";
+            self.redraw(s);
+            return;
+        };
+        const job = XlateJob{ .x = x, .io = self.io };
+        x.thread = std.Thread.spawn(.{ .stack_size = 1 << 28 }, xlateWorker, .{job}) catch {
+            x.release();
+            x.release();
+            self.o.translation_status = "  Could not start translation";
+            return;
+        };
+        self.xlate = x;
+        self.o.translation_status = "";
+        self.openProgress(s) catch {
+            self.o.translation_status = "  Translating current page...";
+        };
+    }
+
+    fn applyTranslation(self: *PagerCtx, s: *session.Session) void {
+        const x = self.xlate orelse return;
+        if (x.thread) |t| t.join();
+        self.xlate = null;
+        self.closeProgress();
+        if (x.ok) {
+            // Keep exactly one translated page; the base pager pages remain intact.
+            if (self.arena.dupe(u8, x.out.items)) |owned| {
+                const lines = if (self.o.translation_markdown) syntax.renderMarkdown(self.arena, owned) else syntax.highlight(self.arena, self.o.translation_language, owned);
+                if (lines) |rendered| {
+                    const page_disp = wrapAll(self.arena, rendered, self.content_w, self.o.justify) catch {
+                        self.o.translation_status = "  Could not lay out translated page";
+                        x.release();
+                        self.redraw(s);
+                        return;
+                    };
+                    self.translated_page = .{ .id = x.page, .disp = page_disp };
+                    self.translated_offset = 0;
+                    self.o.translation_status = "";
+                } else |_| self.o.translation_status = "  Could not render translated page";
+            } else |_| self.o.translation_status = "  Could not retain translation";
+        } else {
+            self.o.translation_status = x.failure;
+        }
+        x.release();
+        self.redraw(s);
+    }
+
     fn maxOffset(self: *const PagerCtx) usize {
+        if (self.showingTranslation()) {
+            const translated = self.translated_page.?;
+            return if (translated.disp.len > self.body_h) translated.disp.len - self.body_h else 0;
+        }
         if (self.source_ranges.len == 0) return self.max_top;
         const range = self.source_ranges[self.source_index];
         return if (range.end - range.start > self.body_h) range.end - range.start - self.body_h else 0;
@@ -288,10 +742,47 @@ const PagerCtx = struct {
             self.source_index += 1;
         }
         self.offset = 0;
+        self.translated_offset = 0;
     }
 
     pub fn handleKey(self: *PagerCtx, s: *session.Session, key: terminal.Key) bool {
+        if (self.xlate != null) {
+            switch (key) {
+                .esc, .ctrl_c, .ctrl_q => return false,
+                .char => |c| if (c == 'q') return false,
+                else => {},
+            }
+            // Translation is page-scoped, so keep that page fixed until it ends.
+            return true;
+        }
+        if (self.modal) {
+            switch (key) {
+                .up => self.lang_sel = if (self.lang_sel == 0) LANGS.len - 1 else self.lang_sel - 1,
+                .down => self.lang_sel = (self.lang_sel + 1) % LANGS.len,
+                .enter => {
+                    self.closeModal();
+                    self.startTranslation(s);
+                    self.redraw(s);
+                    return true;
+                },
+                .esc, .ctrl_c, .ctrl_q => self.closeModal(),
+                .char => |c| switch (c) {
+                    'k' => self.lang_sel = if (self.lang_sel == 0) LANGS.len - 1 else self.lang_sel - 1,
+                    'j' => self.lang_sel = (self.lang_sel + 1) % LANGS.len,
+                    '1'...'5' => |d| self.lang_sel = @as(usize, d - '1'),
+                    else => {},
+                },
+                else => {},
+            }
+            self.redraw(s);
+            return true;
+        }
         switch (key) {
+            .ctrl_t => {
+                if (self.o.translation_enabled and self.o.md.len != 0) self.openModal(s);
+                self.redraw(s);
+                return true;
+            },
             .enter => {
                 if (self.o.paste.len != 0) {
                     self.paste = true;
@@ -299,8 +790,8 @@ const PagerCtx = struct {
                 }
                 return true;
             },
-            .up => self.offset = if (self.offset > 0) self.offset - 1 else 0,
-            .down => self.offset = @min(self.offset + 1, self.maxOffset()),
+            .up => self.setViewOffset(if (self.viewOffset() > 0) self.viewOffset() - 1 else 0),
+            .down => self.setViewOffset(@min(self.viewOffset() + 1, self.maxOffset())),
             .left => {
                 if (self.source_ranges.len != 0) {
                     self.moveSource(-1);
@@ -318,8 +809,8 @@ const PagerCtx = struct {
             .esc, .ctrl_c, .ctrl_q => return false,
             .char => |c| switch (c) {
                 'q' => return false,
-                'g' => self.offset = 0,
-                'G' => self.offset = self.maxOffset(),
+                'g' => self.setViewOffset(0),
+                'G' => self.setViewOffset(self.maxOffset()),
                 ' ' => {
                     if (self.source_ranges.len != 0) {
                         self.moveSource(1);
@@ -347,10 +838,10 @@ const PagerCtx = struct {
         if (m.wheel) {
             if (m.button == 0) {
                 if (self.source_ranges.len != 0) {
-                    self.offset = if (self.offset > 3) self.offset - 3 else 0;
-                } else self.offset = if (self.offset > 3) self.offset - 3 else 0;
+                    self.setViewOffset(if (self.viewOffset() > 3) self.viewOffset() - 3 else 0);
+                } else self.setViewOffset(if (self.viewOffset() > 3) self.viewOffset() - 3 else 0);
             } else {
-                self.offset = @min(self.offset + 3, self.maxOffset());
+                self.setViewOffset(@min(self.viewOffset() + 3, self.maxOffset()));
             }
             return;
         }
@@ -423,19 +914,108 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, size: terminal.Size, o: Options) 
     const disp = try all_disp.toOwnedSlice(arena);
     const pages: usize = if (source_ranges.items.len != 0) source_ranges.items.len else if (disp.len == 0) 1 else (disp.len + body_h - 1) / body_h;
     const max_top: usize = if (pages > 0) (pages - 1) * body_h else 0;
+    const ranges = try source_ranges.toOwnedSlice(arena);
 
     var ctx = PagerCtx{
         .ui = ui,
+        .root = root,
         .body_node = body_node,
         .footer_node = footer_node,
+        .modal_index = idx + 2,
         .disp = disp,
-        .source_ranges = try source_ranges.toOwnedSlice(arena),
+        .source_ranges = ranges,
         .o = o,
+        .io = io,
+        .arena = arena,
+        .content_w = content_w,
         .body_h = body_h,
         .pages = pages,
         .max_top = max_top,
     };
     ctx.redraw(&s); // initial frame's content
-    try session.loop(PagerCtx, &s, &ctx, bg);
+    pagerLoop(&s, &ctx, bg);
+    if (ctx.xlate) |x| {
+        x.cancel.store(true, .release);
+        if (x.thread) |t| t.detach();
+        x.release(); // Worker owns source/results until cancellation finishes.
+    }
+    ctx.closeProgress();
     return ctx.paste;
+}
+
+// Redraw-on-event loop with a poll so an in-flight translation is applied without
+// blocking the render loop (inference never runs on this thread).
+fn pagerLoop(s: *session.Session, ctx: *PagerCtx, background: dsl.Color) void {
+    s.frame(background);
+    while (true) {
+        if (ctx.xlate) |x| {
+            if (x.done.load(.acquire)) {
+                ctx.applyTranslation(s);
+                s.frame(background);
+                continue;
+            }
+            ctx.advanceProgress(s);
+            s.frame(background);
+        }
+        if (!s.term.pollKey(50)) continue;
+        const key = s.readKey() orelse break;
+        if (!ctx.handleKey(s, key)) break;
+        s.frame(background);
+    }
+}
+
+test "translation job owns its source after UI releases it" {
+    const a = std.heap.page_allocator;
+    const x = try a.create(Xlate);
+    x.* = .{ .source = try a.dupe(u8, "owned source") };
+    x.release(); // UI reference goes away; worker reference keeps source alive.
+    try std.testing.expectEqualStrings("owned source", x.source);
+    try x.out.appendSlice(a, "translated");
+    x.release();
+}
+
+test "pager translation selects exactly one displayed page" {
+    const a = std.testing.allocator;
+    const first = [_]syntax.Run{.{ .bytes = "page one", .fg = ink }};
+    const second = [_]syntax.Run{.{ .bytes = "page two", .fg = ink }};
+    const lines = [_]syntax.Line{ &first, &second };
+    const disp = [_]Disp{
+        .{ .runs = &first, .logical = 0 },
+        .{ .runs = &second, .logical = 1 },
+    };
+    const text = try pagerPageText(a, &lines, &disp, 1, 1, false);
+    defer a.free(text);
+    try std.testing.expectEqualStrings("page two\n", text);
+}
+
+test "current Markdown page retains inline and fenced code for translation masking" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const lines = try syntax.renderMarkdown(a, "Use `pidin`.\n```sh\npidin -a\n```");
+    const disp = try wrapAll(a, lines, 80, false);
+    const text = try pagerPageText(a, lines, disp, 0, disp.len, true);
+    try std.testing.expectEqualStrings("Use `pidin`.\n```text\npidin -a\n```\n", text);
+}
+
+test "translation cancellation remains available for pager shutdown" {
+    var x = Xlate{};
+    try std.testing.expect(!x.cancel.load(.acquire));
+    x.cancel.store(true, .release);
+    try std.testing.expect(x.cancel.load(.acquire));
+}
+
+test "progress token count is capped only for display" {
+    try std.testing.expectEqual(@as(usize, 1024), displayTokenCount(2048, 1024));
+    try std.testing.expectEqual(@as(usize, 17), displayTokenCount(17, 1024));
+}
+
+test "translation request cleans up every allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(a: std.mem.Allocator) !void {
+            const x = try Xlate.create(a, "source", "qwen", "French", .{ .source_page = false, .index = 0 }, .prose);
+            x.release();
+            x.release();
+        }
+    }.run, .{});
 }

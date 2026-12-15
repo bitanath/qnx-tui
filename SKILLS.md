@@ -72,8 +72,8 @@ const ansi_frame = sink.slice();
 Three varieties: autoregressive **text** LLMs, **decision** ("System One") models, and open-vocabulary **vision** (Falcon). Supported quantizations: Q5_KM, Q8_0, F16.
 
 - **Text** — `llms.run` with messages/system/generation + a sink whose `emit` receives token/tool-call/done events. Create the model once (`agents.model_create_ex_named(...)`), reuse, free at shutdown. Token chunks are borrowed for the `emit` call; copy to keep. See `PrintSink` (`interface/app/main.zig`) and `CollectSink` (`apps/cyclops/cyclops.zig`).
-- **Decision** — `agents.model_decision` takes a sentinel-terminated JSON request (one `state`, questions with labelled `criteria`) and writes one probability per criterion (negative return = error). `model_decision_score` is the simpler prompt/options variant; `model_is_decision` distinguishes decision models. Never treat a score as authorization for a dangerous action.
-- **Vision** — `agents.cyclops_detect(model, rgb, w, h, query_z, boxes, boxes.len, ...)`. `rgb` is contiguous interleaved **RGB8** (`w*h*3`); the query must be zero-terminated; the caller owns the frame for the whole synchronous call. Set `cyclops_set_max_dim` once. `agents.Box` has normalized `x/y/w/h` + `score`. Pair GLiDE (select/route) with an LLM (compose), keeping the decision explicit.
+- **Decision** — `agents.model_decision` scores labelled options from a sentinel-terminated JSON request; `model_decision_score` handles simple prompt/options tasks. xman uses Qwen3.5-2B with a GLiDE-derived `cls.output.weight` head; Plato's Key fitting and graft tooling is in `python/plato-key/`. The Qwen backbone and generation weights are unchanged. Never treat a score as authorization for a dangerous action.
+- **Vision** — `agents.cyclops_detect(model, rgb, w, h, query_z, boxes, boxes.len, ...)`. `rgb` is contiguous interleaved **RGB8** (`w*h*3`); the query must be zero-terminated; the caller owns the frame for the whole synchronous call. Set `cyclops_set_max_dim` once. `agents.Box` has normalized `x/y/w/h` + `score`. Pair decision selection with autoregressive generation when a readable explanation is needed, keeping the selected outcome explicit.
 
 ## Build wiring and model blobs
 
@@ -88,7 +88,7 @@ In `scripts/build.sh` to add an app:
 ## Build, run, validate
 
 ```sh
-./scripts/download.sh <model>   # LFM, GLiDE2B, or FALCON; omit for all
+./scripts/download.sh <model>   # LFM, GLiDE2B (legacy/not baked), or FALCON; omit for all
 ./scripts/build.sh              # default xman + cyclops (or --app <name>)
 ./tests/desktop.sh              # boot QEMU desktop + install built apps
 open vnc://localhost:5900       # password: qnx
@@ -109,4 +109,4 @@ open vnc://localhost:5900       # password: qnx
 
 ## Source of truth
 
-`AGENTS.md`, `interface/app/{transpiler,dsl,scene,terminal,session,llms}.zig`, `interface/layout/registry.zig`, `interface/components/all.zig`, `interface/agents/index.zig`, `interface/theme/theme.zig`, `scripts/build.sh`, `tests/desktop.sh`, `apps/examples/*.html`, `apps/xman/`, `apps/cyclops/`.
+`AGENTS.md`, `interface/app/{transpiler,dsl,scene,terminal,session,llms}.zig`, `interface/layout/registry.zig`, `interface/components/all.zig`, `interface/agents/index.zig`, `interface/theme/theme.zig`, `scripts/build.sh`, `tests/desktop.sh`, `apps/examples/*.html`, `apps/xman/`, `apps/cyclops/`, `python/plato-key/`.

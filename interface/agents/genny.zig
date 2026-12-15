@@ -445,7 +445,7 @@ pub fn trace(comptime fmt: []const u8, args: anytype) void {
     _ = std.c.write(2, msg.ptr, msg.len);
 }
 
-pub fn generate(ctx: *c.Context, chat_history: []const c.ChatMessage, on_token: ?c.FnRender, cancel: ?*const std.atomic.Value(bool), allocator: std.mem.Allocator) ![]u8 {
+pub fn generate(ctx: *c.Context, chat_history: []const c.ChatMessage, on_token: ?c.FnRender, on_token_count: ?c.FnTokenCount, cancel: ?*const std.atomic.Value(bool), allocator: std.mem.Allocator) ![]u8 {
     //NOTE: - Supported models: LFM3 (lfm3) and Qwen3.5 / GLiDE / KnowLine (qwen35).
     const config = ctx.config orelse return error.NoConfig;
     const t = ctx.tokenizer orelse return error.NoTokenizer;
@@ -555,6 +555,7 @@ pub fn generate(ctx: *c.Context, chat_history: []const c.ChatMessage, on_token: 
             }
 
             ctx.generated_tokens += 1;
+            if (on_token_count) |cb| cb(ctx.generated_tokens);
             acceptToken(ctx, next);
             trace("[gen] accepted\n", .{});
 
@@ -632,7 +633,7 @@ pub fn conversation(ctx: *c.Context, data: c.LlamaInput, model_data: []const u8,
             const t0_gen = nowMs();
             const cb = data.cb_render;
             ctx.tools_json = data.tools_json;
-            const result = try generate(ctx, data.chat_history orelse &.{}, cb, cancel, allocator);
+            const result = try generate(ctx, data.chat_history orelse &.{}, cb, data.cb_token_count, cancel, allocator);
 
             ctx.perf_gen_rss = getRSS();
             ctx.perf_gen_time_ns = (nowMs() - t0_gen) * std.time.ns_per_ms;
@@ -1539,9 +1540,12 @@ fn llama3EncodeSegment(ctx: *c.Context, text: []const u8, tokens: *std.array_lis
 }
 
 fn llama3Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
-    buildSortedVocab(ctx, allocator);
+    // These tables are cached on ctx and must outlive a caller's tokenization
+    // scratch arena (model_tokenize frees that arena before feature capture).
+    const persist = ctx.allocator orelse allocator;
+    buildSortedVocab(ctx, persist);
     if (ctx.trie_node_id == null) return error.TrieNotBuilt;
-    ensureBpeRanks(ctx, allocator);
+    ensureBpeRanks(ctx, persist);
 
     var scratch = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer scratch.deinit();
@@ -1729,9 +1733,10 @@ fn qwen35EncodeSegment(ctx: *c.Context, text: []const u8, tokens: *std.array_lis
 }
 
 fn qwen35Encode(ctx: *c.Context, text: []const u8, allocator: std.mem.Allocator) ![]i32 {
-    buildSortedVocab(ctx, allocator);
+    const persist = ctx.allocator orelse allocator;
+    buildSortedVocab(ctx, persist);
     if (ctx.trie_node_id == null) return error.TrieNotBuilt;
-    ensureBpeRanks(ctx, allocator);
+    ensureBpeRanks(ctx, persist);
     var scratch = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer scratch.deinit();
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);

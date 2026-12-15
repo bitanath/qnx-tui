@@ -5,7 +5,7 @@ An interactive applications framework layer for **QNX 8.0** that bakes in real G
 
 **AI Usage** While most of the code have been written using AI assistance all of this Readme and the Agents Instructions was written by humans.
 
-We support **both standard autoregressive LLMs and System One (pure decision) models** in order for you to build your own apps on our framework, with a couple of ``examples provided in apps/``. We use **deterministic AI** for one of our sample apps, which **prevents hallucination** by only using prefill on a **Qwen-3.5-2B model** with a trained decision head in **GLiDE** a system one model, thus keeping true to the spirit of QNX while also optimized to run as close to realtime no CPU.
+We support **both standard autoregressive LLMs and System One (pure decision) models** in order for you to build your own apps on our framework, with a couple of ``examples provided in apps/``. xman uses a supervised **linear decision head** grafted onto **Qwen3.5-2B**: the same GGUF still generates text, while command selection scores candidates grounded by deterministic retrieval. This bounds the candidate set but does not guarantee correct selections; deployment is gated on comparison with GLiDE.
 
 Use *plain HTML* with our own *Zig DSL* to build a *Declarative User Interface* to use on the terminal or as an App inside QNX. Use *Zig + qnx-patch* in order to patch the Zig stdlib for QNX compatibility. NOTE: Zig already mostly supports a QNX target using the ``-other`` we just add the ``.other`` case to almost every switch in the std. The only notable fixes are in ``rusage`` and ``timeval`` that basically now follows QNX timestamp reporting in int64 instead of int32.
 
@@ -23,7 +23,7 @@ We build two interactive applications, one for Textual Intelligence and one for 
 ============  ========================================================================  =========================
 App           What it is                                                                 Model
 ============  ========================================================================  =========================
-``xman``      look up QNX specific utilities neatly formatted in Markdown                 GLiDE-2B
+``xman``      look up QNX specific utilities neatly formatted in Markdown                 Qwen3.5-2B (+decision head)
 ``cyclops``   Camera GUI with message passing alerts into ``slog2``                      Falcon-Perception-0.6B
 ============  ========================================================================  =========================
 
@@ -206,11 +206,15 @@ Execution Pipeline Diagram
         .pdf .rtf) ─────────────────────────┘           └─▶ extract text ─▶ Markdown ─▶ pager
 
    xman "freeform text" ─┐
-                         ├─▶ cmds DB ─▶ retrieve (K=8) ─▶ GLiDE-2B (choose) ─▶ option gate ─▶ compose ──────────▶ pager
+                         ├─▶ cmds DB ─▶ retrieve (K=8) ─▶ Qwen3.5-2B (linear head choose) ─▶ option gate ─▶ compose ──────────▶ pager
    xman <utility> ───────┤                                 └─▶ not convinced ─▶ man page + ⚠ Alert ─▶ pager
                          └─▶ exact utility name ─▶ man page (fast path, no model) ────────────────────────────▶ pager
 
-``xman FILE`` is just a *viewer*: it reads up to 8 MB, classifies the bytes, and renders through the pager — magic-byte extraction for containers (``.docx .pptx .xlsx .odt .epub .pdf .rtf``),and an aligned table for ``.csv`` OR ``.tsv``, and syntax highlighting for *text/code/Markdown*. When stdout is piped it is just a byte-exact ``cat``. ``xman "<command>"`` is a *lookup*: a deterministic retrieval shortlist over the baked QNX utility database and arbitrated by **GLiDE-2B** decision-only model. Pressing Enter drops the chosen command at the shell prompt.
+``xman FILE`` is a *viewer*: it reads up to 8 MB, classifies the bytes, and renders through the pager — magic-byte extraction for containers (``.docx .pptx .xlsx .odt .epub .pdf .rtf``), an aligned table for ``.csv`` OR ``.tsv``, and syntax highlighting for *text/code/Markdown*. When stdout is piped it is just a byte-exact ``cat``. ``xman "<command>"`` is a *lookup*: a deterministic retrieval shortlist over the baked QNX utility database, arbitrated by **Qwen3.5-2B** with a grafted **linear decision head**. Pressing Enter drops the chosen command at the shell prompt.
+
+Ctrl+T opens the language selector for command help, plain/Markdown files and extracted documents. Translation sends the full displayed page off the render thread with policy-specific instructions to preserve command flags and document structure; selecting English restores the original. Inputs are bounded to 12,000 bytes and the actual 4096-token context with 1024 tokens reserved for output; truncated, failed or stale results retain the original. Large-document chunking is not implemented. ``--model PATH`` overrides ``QNX_AGENT_MODEL_QWEN``; ``QNX_XMAN_MODEL`` is the build-time path to the frozen graft. Download it with ``./scripts/download.sh QWEN``, build with ``./scripts/build.sh --app xman``, and install only xman on the running guest with ``./tests/desktop.sh --install-xman`` (no QEMU/Cyclops restart).
+
+See ``python/plato-key/README.md`` and the model card for methodology and licensing: the derived readout is under Fastino Community License, while unchanged Qwen components retain Apache-2.0.
 
 **Utilities Documentation** : `qnx.com (QNX SDP Utilities Reference) <https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.utilities/topic/about.html>`_
 
@@ -294,23 +298,30 @@ The models are converted to GGUF by me where unavailable and inferenced using th
 +--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
 | Model                          | GGUF / weights                         | Upstream model                       | License                          |
 +================================+========================================+======================================+==================================+
-| ``LFM3-1.7B`` (Q5_K_M) — LLM   | `LFM3-1.7B-GGUF                        | `LFM3-1.7B                           | `LFM Open License v1.0           |
-| that parses the cyclops intent | <https://huggingface.co/LiquidAI/LFM3- | <https://huggingface.co/LiquidAI/LFM | <https://huggingface.co/LiquidAI |
-|                                | 1.7B-GGUF>`_                           | 3-1.7B>`_                            | /LFM3-1.7B/blob/main/LICENSE>`_  |
+| ``LFM3-1.7B`` (Q5_K_M) — LLM   | `LFM3-1.7B GGUF`_                      | `LFM3-1.7B`_                         | `LFM Open License v1.0`_         |
+| cyclops intent parse           |                                        |                                      |                                  |
 +--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
-| ``GLiDE-2B`` (Q5_K_M) —        | `GLiDE-2B-GGUF                         | `fastino/GLiDE-2B                    | `Fastino Community License       |
-| decision model for xman (Qwen  | <https://huggingface.co/justacoderwhoc | <https://huggingface.co/fastino/GLiD | <https://huggingface.co/fastino/ |
-| 3.5-2B backbone)               | odes/GLiDE-2B-GGUF>`_                  | E-2B>`_                              | GLiDE-2B/blob/main/LICENSE>`_    |
+| ``xman Qwen decision graft``   | Q5_K_M backbone + corrected F32        | Qwen3.5-2B (Alibaba Cloud),          | Qwen: Apache-2.0;                |
+| (``cls.output.weight``)        | head (``python/plato-key/``)           | Unsloth quantization, Fastino GLiDE  | derived head: Fastino            |
+|                                |                                        | readout initialization               | Community License                |
+|                                |                                        |                                      | (see python/plato-key/README.md) |
 +--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
-| ``Falcon-Perception-0.6B``     | `Falcon-Perception-0.6B-GGUF           | `Falcon-Perception-0.6B              | `Falcon-LLM License              |
-| (F16) — open-vocabulary        | <https://huggingface.co/justacoderwhoc | <https://huggingface.co/tiiuae/Falco | <https://huggingface.co/tiiuae/F |
-| detector for cyclops           | odes/Falcon-Perception-0.6B-GGUF>`_    | n-Perception-0.6B>`_                 | alcon-Perception-0.6B/blob/main/ |
-|                                |                                        |                                      | LICENSE>`_                       |
+| ``Falcon-Perception-0.6B``     | `Falcon-Perception GGUF`_              | `Falcon-Perception-0.6B`_            | `Falcon-LLM License`_            |
+| (F16) — open-vocabulary        |                                        |                                      |                                  |
+| detector for cyclops           |                                        |                                      |                                  |
 +--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
-| ``NanoTrack V3`` — real-time   | ``nanotrack_v3.bin`` (`NanoTrack       | `NanoTrack                           | `Apache-2.0                      |
-| tracker for cyclops            | <https://github.com/HonglinChu/NanoTra | <https://github.com/HonglinChu/NanoT | <https://www.apache.org/licenses |
-|                                |ck>`_, ``python/nanotrack/``)           | rack>`_                              | /LICENSE-2.0>`_                  |
+| ``NanoTrack V3`` — real-time   | ``nanotrack_v3.bin``                   | `NanoTrack`_                         | `Apache-2.0`_                    |
+| tracker for cyclops            | (``python/nanotrack/``)                |                                      |                                  |
 +--------------------------------+----------------------------------------+--------------------------------------+----------------------------------+
+
+.. _LFM3-1.7B GGUF: https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF
+.. _LFM3-1.7B: https://huggingface.co/LiquidAI/LFM3-1.7B
+.. _LFM Open License v1.0: https://huggingface.co/LiquidAI/LFM3-1.7B/blob/main/LICENSE
+.. _Falcon-Perception GGUF: https://huggingface.co/justacoderwhocodes/Falcon-Perception-0.6B-GGUF
+.. _Falcon-Perception-0.6B: https://huggingface.co/tiiuae/Falcon-Perception-0.6B
+.. _Falcon-LLM License: https://huggingface.co/tiiuae/Falcon-Perception-0.6B/blob/main/LICENSE
+.. _NanoTrack: https://github.com/HonglinChu/NanoTrack
+.. _Apache-2.0: https://www.apache.org/licenses/LICENSE-2.0
 
 .. _AGENTS.md: ./AGENTS.md
 .. _SKILLS.md: ./SKILLS.md
@@ -319,4 +330,3 @@ The models are converted to GGUF by me where unavailable and inferenced using th
 .. _interface/components: ./interface/components
 .. _scripts/build.sh: ./scripts/build.sh
 .. _tests/desktop.sh: ./tests/desktop.sh
-

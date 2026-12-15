@@ -35,6 +35,37 @@ guest() { $SSH "$@"; }
 say()   { printf '\033[1;31m==>\033[0m %s\n' "$*"; }
 die()   { echo "error: $*" >&2; exit 1; }
 
+# Install only xman on an already-running guest. Do not restart QEMU, Screen,
+# terminals, camera services, or replace Cyclops and its artifacts.
+if [ "${1:-}" = --install-xman ]; then
+  [ "$#" -eq 1 ] || die "usage: $0 --install-xman"
+  src="$SCRIPT_DIR/../interface/build/bin/xman_aarch64le"
+  [ -s "$src" ] || die "build xman first: ./scripts/build.sh --app xman"
+  [ -s "$KEY" ] || die "guest SSH key missing; initialize the desktop first"
+  guest 'test -d /data/qnxgui/bin && command -v openssl >/dev/null' \
+    || die "running guest with openssl required; no desktop was started or stopped"
+  digest="$(shasum -a 256 "$src" | awk '{print $1}')"
+  staged="/data/qnxgui/bin/xman.next-$$"
+  backup="/data/qnxgui/bin/xman.previous-$(date +%Y%m%d-%H%M%S)-$$"
+  trap 'guest "rm -f $staged" >/dev/null 2>&1 || true' EXIT
+  say "Staging xman only (Cyclops and desktop remain untouched)"
+  $SCP "$src" "root@127.0.0.1:$staged" || die "xman upload failed"
+  guest "set -e
+    actual=\$(openssl dgst -sha256 '$staged' | awk '{print \$NF}')
+    test \"\$actual\" = '$digest'
+    chmod 755 '$staged'
+    LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/proc/boot:/system/lib:/system/lib/dll '$staged' --help >/dev/null
+    if [ -f /data/qnxgui/bin/xman ]; then ln /data/qnxgui/bin/xman '$backup'; fi
+    mv -f '$staged' /data/qnxgui/bin/xman
+    sync" || die "verification/atomic installation failed; existing xman was not deliberately removed"
+  trap - EXIT
+  say "Installed xman; previous executable retained at $backup if one existed"
+  exit 0
+fi
+if [ "$#" -ne 0 ]; then
+  die "usage: $0 [--install-xman]"
+fi
+
 # Generate the guest SSH keypair on first run and publish the public key so a fresh clone authenticates without shipping a private key.
 ensure_sshkey() {
   mkdir -p "$KEY_DIR" "$KEY_TFTP"

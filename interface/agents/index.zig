@@ -170,14 +170,27 @@ pub export fn model_reset_cache(handle: ?*Model) void {
 
 pub export fn model_capture(handle: ?*Model, tokens: [*]const i32, n_tokens: usize, mask: u64, cb: c.CaptureFn) i32 {
     const model = handle orelse return -1;
+    return captureWithAllocator(model, tokens, n_tokens, mask, cb, model.arena.allocator());
+}
+
+/// Decision and generation share the context's persistent-buffer allocator.
+/// Temporary prompt allocations must never own KV/batch buffers.
+pub fn model_capture_for_decision(handle: ?*Model, tokens: [*]const i32, n_tokens: usize, mask: u64, cb: c.CaptureFn) i32 {
+    const model = handle orelse return -1;
+    return captureWithAllocator(model, tokens, n_tokens, mask, cb, model.arena.allocator());
+}
+
+fn captureWithAllocator(model: *Model, tokens: [*]const i32, n_tokens: usize, mask: u64, cb: c.CaptureFn, allocator: std.mem.Allocator) i32 {
     if (n_tokens == 0) return 0;
     const ctx = &model.ctx;
+    resetCaptureState(ctx);
+    defer resetCaptureState(ctx);
     c.setCapture(cb, mask);
     defer c.setCapture(null, 0);
     var offset: usize = 0;
     while (offset < n_tokens) {
         const chunk = @min(c.PREFILL_BATCH_SIZE, n_tokens - offset);
-        tfm.transformerPrefill(ctx, tokens[0..n_tokens], offset, chunk, model.arena.allocator());
+        tfm.transformerPrefill(ctx, tokens[0..n_tokens], offset, chunk, allocator);
         offset += chunk;
     }
     return @intCast(n_tokens);
@@ -317,6 +330,28 @@ pub export fn model_tokenize(handle: ?*Model, text: [*:0]const u8, out_ids: [*]i
     return @intCast(ids.len);
 }
 
+/// Check the actual generation template, including system text and delimiters,
+/// before starting a bounded request. Caller must exclusively own the handle.
+pub fn model_chat_fits(handle: ?*Model, messages: []const c.ChatMessageC, system: []const u8, output_tokens: usize) !bool {
+    const model = handle orelse return error.NoModel;
+    var scratch = std.heap.ArenaAllocator.init(c.heap);
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const chat = try a.alloc(c.ChatMessage, messages.len);
+    for (messages, chat) |msg, *dest| dest.* = .{ .role = std.mem.span(msg.role), .content = std.mem.span(msg.content) };
+    const ctx = &model.ctx;
+    const previous_system = ctx.system_prompt;
+    const previous_tools = ctx.tools_json;
+    ctx.system_prompt = system;
+    ctx.tools_json = "";
+    defer {
+        ctx.system_prompt = previous_system;
+        ctx.tools_json = previous_tools;
+    }
+    const ids = try genny.encodePrompt(ctx, chat, a);
+    return ids.len <= build_opts.contextSize and output_tokens <= build_opts.contextSize - ids.len;
+}
+
 pub export fn model_embed(handle: ?*Model, text: [*:0]const u8, layer_lo: i32, layer_hi: i32, pooling: u32, out: [*]f32) isize {
     const model = handle orelse return -1;
     const ctx = &model.ctx;
@@ -376,6 +411,16 @@ pub export fn model_decision_score(handle: ?*Model, prompt: [*:0]const u8, n_opt
     return @intCast(n_options);
 }
 
+/// Host experiments use the real GLiDE formatter rather than duplicating its
+/// whitespace, chat delimiters, or option labels in a dataset script.
+pub fn model_glide_prompt(allocator: std.mem.Allocator, request_json: []const u8) ![]u8 {
+    var req = try dec.parseRequest(request_json);
+    defer req.deinit();
+    if (req.questions.len != 1) return error.SingleQuestionOnly;
+    const q = &req.questions[0];
+    return dec.glidePrompt(allocator, req.state, q, q.pairs.len);
+}
+
 pub export fn model_name(handle: ?*Model) [*]const u8 {
     const model = handle orelse return "";
     const cfg = model.ctx.config orelse return "";
@@ -402,6 +447,15 @@ pub export fn model_decision(handle: ?*Model, request_json: [*:0]const u8, out_p
     if (model.ctx.n_threads == 0) model.ctx.n_threads = stream.allThreads();
     const n = dec.runRequest(&model.ctx, &req, 1.0, out_probs[0..out_cap]) catch |e| return dec.runErrorCode(e);
     return @intCast(n);
+}
+
+/// Capture residuals during the actual decision API's prefill. Comparing a
+/// readout from these residuals with the returned probabilities avoids a
+/// second, independently rounded forward pass in host parity checks.
+pub fn model_decision_capture(handle: ?*Model, request_json: [*:0]const u8, out_probs: [*]f32, out_cap: usize, mask: u64, cb: c.CaptureFn) i32 {
+    c.setCapture(cb, mask);
+    defer c.setCapture(null, 0);
+    return model_decision(handle, request_json, out_probs, out_cap);
 }
 
 /// Fetch an appended/overridden blob by name (see accelerator.loadNamed). xman

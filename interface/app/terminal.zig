@@ -104,6 +104,7 @@ pub const Key = union(enum) {
     tab,
     ctrl_c,
     ctrl_q,
+    ctrl_t,
     char: u8,
     mouse: Mouse,
     ignore, // an unrecognised (but complete) escape sequence: consume, do nothing
@@ -241,6 +242,7 @@ pub const Terminal = struct {
                 0x1b => .esc,
                 0x03 => .ctrl_c,
                 0x11 => .ctrl_q,
+                0x14 => .ctrl_t,
                 0x0d, 0x0a => .enter,
                 0x7f, 0x08 => .backspace,
                 0x09 => .tab,

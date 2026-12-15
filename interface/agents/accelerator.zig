@@ -71,6 +71,7 @@ pub const Session = struct {
     failed: bool = false,
     cancel: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     generated: usize = 0,
+    generated_live: std.atomic.Value(usize) = std.atomic.Value(usize).init(0),
     hit_length_limit: bool = false,
     start_ns: u64 = 0,
     end_ns: u64 = 0,
@@ -102,6 +103,13 @@ fn render(token: []const u8) void {
     if (address == 0) return;
     const session: *Session = @ptrFromInt(address);
     session.push(token);
+}
+
+fn updateGenerated(count: usize) void {
+    const address = active.load(.acquire);
+    if (address == 0) return;
+    const session: *Session = @ptrFromInt(address);
+    session.generated_live.store(count, .release);
 }
 
 fn sessionRun(session: *Session) void {
@@ -142,6 +150,7 @@ fn sessionRun(session: *Session) void {
         .type = "generate",
         .chat_history = session.messages,
         .cb_render = render,
+        .cb_token_count = updateGenerated,
         .tools_json = session.tools_json,
     }, session.model_data, null, &session.cancel, allocator) catch {
         session.mutex.lock();
@@ -152,6 +161,7 @@ fn sessionRun(session: *Session) void {
     session.mutex.lock();
     session.end_ns = c.nowNs();
     session.generated = context.generated_tokens;
+    session.generated_live.store(context.generated_tokens, .release);
     session.hit_length_limit = context.hit_length_limit;
     session.mutex.unlock();
 }
@@ -244,7 +254,7 @@ pub fn generatedTokens(handle: ?*Session) usize {
     const session = handle orelse return 0;
     session.mutex.lock();
     defer session.mutex.unlock();
-    return session.generated;
+    return @max(session.generated, session.generated_live.load(.acquire));
 }
 
 pub fn promptTokens(handle: ?*Session) usize {

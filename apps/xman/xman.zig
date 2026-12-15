@@ -32,7 +32,9 @@ const amber = dsl.rgb(0xfa, 0xb2, 0x83, 0xff);
 extern "c" fn _exit(code: c_int) noreturn;
 extern "c" fn open(path: [*:0]const u8, oflag: c_int, ...) c_int;
 extern "c" fn close(fd: c_int) c_int;
+extern "c" fn write(fd: c_int, buf: [*]const u8, n: usize) isize;
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
 const VIEW_CAP: usize = 8 << 20;
 const O_RDONLY: c_int = 0;
@@ -184,7 +186,7 @@ fn renderShell(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.
     try session.loop(ShellCtx, &s, &ctx, bg);
 }
 
-const Mode = enum { viewer, ask, help };
+const Mode = enum { viewer, ask, help, capture };
 
 const Args = struct {
     mode: Mode = .viewer,
@@ -197,6 +199,8 @@ const Args = struct {
     header: bool = false,
     force_doc: bool = false,
     print_command: bool = false, //TODO Ask mode that writes only the chosen command to stdout
+    capture_examples: []const u8 = "",
+    capture_out: []const u8 = "",
 
     fn label(self: Args) []const u8 {
         if (self.file.len != 0 and !std.mem.eql(u8, self.file, "-")) return self.file;
@@ -222,7 +226,11 @@ const USAGE =
     \\  --line-number             show a line-number gutter
     \\  --header                  show the file/lang header
     \\  --debug                   print diagnostics
+    \\  --capture-features EX.jsonl OUT.bin
+    \\                            dump model per-token hidden features for the
+    \\                            decision-head feature set (Python: python/plato-key/)
     \\  -h, --help                this text
+    \\  Ctrl+T                    translate the currently displayed page
     \\
 ;
 
@@ -243,7 +251,14 @@ fn parseArgs(argv: [*]const [*:0]const u8, argc: c_int) !Args {
     var explicit_ask = false;
     while (i < n) : (i += 1) {
         const arg = std.mem.span(argv[i]);
-        if (std.mem.eql(u8, arg, "--model")) {
+        if (std.mem.eql(u8, arg, "--capture-features")) {
+            if (i + 2 >= n) return error.BadArgs;
+            args.mode = .capture;
+            i += 1;
+            args.capture_examples = std.mem.span(argv[i]);
+            i += 1;
+            args.capture_out = std.mem.span(argv[i]);
+        } else if (std.mem.eql(u8, arg, "--model")) {
             if (i + 1 >= n) return error.BadArgs;
             i += 1;
             args.model = std.mem.span(argv[i]);
@@ -312,6 +327,13 @@ fn work() void {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     kits.debug = g_args.debug;
+    if (g_args.model) |path| {
+        const z = arena.dupeSentinel(u8, path, 0) catch return;
+        if (setenv("QNX_AGENT_MODEL_QWEN", z.ptr, 1) != 0) {
+            kits.note("xman: cannot set model override\n", .{});
+            return;
+        }
+    }
 
     const size = terminal.size();
     kits.dbg("xman: terminal {d}x{d}\n", .{ size.w, size.h });
@@ -320,6 +342,7 @@ fn work() void {
         .help => kits.out(USAGE),
         .ask => workAsk(arena),
         .viewer => runViewer(arena, gpa, size),
+        .capture => workCapture(arena),
     }
 }
 
@@ -380,16 +403,24 @@ fn runViewer(arena: std.mem.Allocator, gpa: std.mem.Allocator, size: terminal.Si
 }
 
 fn showText(arena: std.mem.Allocator, path: []const u8, body: []const u8) void {
+    const display = extract.formatJsonPath(arena, path, body) catch |e2| blk: {
+        kits.dbg("xman: JSON formatting failed for {s} ({s}); showing source\n", .{ path, @errorName(e2) });
+        break :blk body;
+    };
     if (!terminal.isTty(1)) {
-        kits.out(body);
+        kits.out(display);
         return;
     }
     _ = showPager(.{
         .title = path,
         .lang = bannerFor(path),
-        .lines = renderText(arena, path, body),
+        .lines = renderText(arena, path, display),
         .line_numbers = g_args.line_number,
         .header = g_args.header,
+        .md = display,
+        .translation_markdown = std.mem.eql(u8, bannerFor(path), "markdown"),
+        .translation_language = syntax.detect(path),
+        .translation_policy = if (extract.isJsonPath(path)) .json else if (syntax.isMarkup(syntax.detect(path))) .markdown else .prose,
     });
 }
 
@@ -414,6 +445,7 @@ fn showExtractedDocument(arena: std.mem.Allocator, path: []const u8, doc: extrac
         };
         pages[index] = .{
             .title = page.title,
+            .markdown = page_markdown,
             .lines = syntax.renderMarkdown(arena, page_markdown) catch |e2| {
                 kits.dbg("xman: page {d} Markdown render failed ({s})\n", .{ index + 1, @errorName(e2) });
                 kits.out(markdown);
@@ -429,10 +461,12 @@ fn showExtractedDocument(arena: std.mem.Allocator, path: []const u8, doc: extrac
         .header = g_args.header,
         .source_pages = pages,
         .justify = true,
+        .md = markdown,
+        .translation_policy = .document,
     });
 }
 
-// MARK: - ask: this is a GLiDE command cascade
+// MARK: - ask: frozen Qwen backbone with a supervised decision-only head
 
 fn noticeMessage(a: std.mem.Allocator, page: []const u8) []const u8 {
     var w = page;
@@ -443,9 +477,8 @@ fn noticeMessage(a: std.mem.Allocator, page: []const u8) []const u8 {
 }
 
 fn loadDecisionModel() ?ModelPtr {
-    const named = e.model_create_ex_named("glide", STATUS, DECISION_TOKENS, 0.0, 0.0, 0);
-    if (named != null) return named;
-    return e.model_create_ex(STATUS, DECISION_TOKENS, 0.0, 0.0, 0);
+    if (!pager.modelOverrideValid()) return null;
+    return e.model_create_ex_named("qwen", STATUS, DECISION_TOKENS, 0.0, 0.0, 0);
 }
 
 fn workAsk(arena: std.mem.Allocator) void {
@@ -483,17 +516,26 @@ fn workAsk(arena: std.mem.Allocator) void {
         }
     }
 
-    // FIXME GLiDE selects the utility (retrieval shortlist + margin gate) but option selection and command formatting are deterministic and DB-grounded
+    // Qwen selects the utility; formatting remains deterministic and DB-grounded.
     const model = loadDecisionModel() orelse {
         spinner.stop();
-        kits.note("xman: GLiDE model_create failed (set --model or $QNX_AGENT_MODEL)\n", .{});
+        kits.note("xman: Qwen model_create failed (set --model or $QNX_AGENT_MODEL_QWEN)\n", .{});
         _exit(1);
     };
     defer e.model_free(model);
     if (!e.model_is_decision(model)) {
-        spinner.stop();
-        kits.note("xman: {s} is not a decision model; xman --ask needs a GLiDE GGUF\n", .{e.model_name(model)[0..e.model_name_len(model)]});
-        _exit(1);
+        // An explicitly supplied headless model permits deterministic retrieval only.
+        const nm = e.model_name(model)[0..e.model_name_len(model)];
+        kits.log(kits.slog2.Severity.warning, "xman: {s} has no decision head; using deterministic retrieval only", .{nm});
+        var buf: std.ArrayList(u8) = .empty;
+        const ans = cascade.askGen(db[0..db_len], clean, &buf, arena, null, g_args.debug) catch |err| {
+            spinner.stop();
+            kits.note("xman: lookup failed: {s}\n", .{cascade.errorMessage(err)});
+            _exit(1);
+        };
+        if (g_args.print_command) return printResult(ans.paste);
+        showMarkdown(arena, buf.items, ans.paste, null, &spinner);
+        return;
     }
 
     var buf: std.ArrayList(u8) = .empty;
@@ -541,6 +583,8 @@ fn showMarkdown(arena: std.mem.Allocator, md: []const u8, paste: []const u8, ale
             .header = false,
             .paste = paste,
             .alert = al,
+            .md = md,
+            .translation_policy = .command_help,
         })) showUseCommand(paste);
     } else {
         spinner.stop();
@@ -651,6 +695,96 @@ fn showUseCommand(cmd: []const u8) void {
     kits.out("\nUse: ");
     kits.out(cmd);
     kits.out("\n\n");
+}
+
+// MARK: - capture: dump terminal-token features for decision-head evaluation
+// Runs on-device with the same baked model the app uses, so Plato's Key tools
+// (python/plato-key/) can evaluate the same hidden states used by decision.
+
+fn writeAllFd(fd: c_int, bytes: []const u8) bool {
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const w = write(fd, bytes.ptr + off, bytes.len - off);
+        if (w <= 0) return false;
+        off += @intCast(w);
+    }
+    return true;
+}
+
+fn writeU32(fd: c_int, v: u32) bool {
+    var b: [4]u8 = undefined;
+    std.mem.writeInt(u32, &b, v, .little);
+    return writeAllFd(fd, &b);
+}
+
+fn workCapture(arena: std.mem.Allocator) void {
+    const CAPTURE_SET_CAP: usize = 256 << 20;
+    const examples = readCapped(arena, g_args.capture_examples, CAPTURE_SET_CAP) orelse {
+        kits.note("xman: cannot open {s}\n", .{g_args.capture_examples});
+        _exit(1);
+    };
+    const model = loadDecisionModel() orelse {
+        kits.note("xman: Qwen model_create failed\n", .{});
+        _exit(1);
+    };
+    defer e.model_free(model);
+
+    // "-" streams the binary records to stdout (no guest disk needed).
+    const to_stdout = std.mem.eql(u8, g_args.capture_out, "-");
+    const out_z = arena.dupeSentinel(u8, g_args.capture_out, 0) catch _exit(1);
+    const fd = if (to_stdout) @as(c_int, 1) else open(out_z.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_int, 0o644));
+    if (fd < 0) {
+        kits.note("xman: cannot write {s}\n", .{g_args.capture_out});
+        _exit(1);
+    }
+    defer if (!to_stdout) {
+        _ = close(fd);
+    };
+
+    const n_layers: i32 = @intCast(e.model_n_layers(model));
+    const dim_guess: usize = if (e.model_dim(model) > 0) e.model_dim(model) else 2048;
+    const feats = arena.alloc(f32, 4096 * dim_guess) catch _exit(1);
+    const ids = arena.alloc(i32, 8192) catch _exit(1);
+
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, examples, '\n');
+    while (it.next()) |line_raw| {
+        const line = std.mem.trim(u8, line_raw, " \t\r");
+        if (line.len == 0) continue;
+        const parsed = std.json.parseFromSlice(std.json.Value, arena, line, .{}) catch continue;
+        const obj = switch (parsed.value) {
+            .object => |o| o,
+            else => continue,
+        };
+        const prompt = switch (obj.get("prompt") orelse continue) {
+            .string => |s| s,
+            else => continue,
+        };
+        const correct: u32 = switch (obj.get("correct") orelse continue) {
+            .integer => |x| @intCast(@max(x, 0)),
+            else => continue,
+        };
+        const n_options: u32 = switch (obj.get("n_options") orelse continue) {
+            .integer => |x| @intCast(@max(x, 0)),
+            else => continue,
+        };
+
+        const prompt_z = arena.dupeSentinel(u8, prompt, 0) catch continue;
+        const got = e.model_tokenize(model, prompt_z.ptr, ids.ptr, ids.len);
+        if (got <= 0 or got > @as(isize, @intCast(ids.len))) continue;
+        const t_count: usize = @intCast(got);
+        if (t_count > 4096) continue;
+        //NOTE site 10 = CaptureSite.res_ffn (interface/agents/constants.zig); last layer only.
+        const r = e.model_features_site(model, ids.ptr, t_count, 10, n_layers - 1, n_layers - 1, 0, feats.ptr);
+        if (r <= 0) continue;
+        const dim: usize = @intCast(r);
+        if (!writeU32(fd, @intCast(dim)) or !writeU32(fd, @intCast(t_count)) or
+            !writeU32(fd, correct) or !writeU32(fd, n_options)) break;
+        if (!writeAllFd(fd, std.mem.sliceAsBytes(feats[0 .. t_count * dim]))) break;
+        count += 1;
+        if (count % 100 == 0) kits.note("xman: captured {d} examples\n", .{count});
+    }
+    kits.note("xman: captured {d} examples -> {s}\n", .{ count, g_args.capture_out });
 }
 
 fn workThread() void {

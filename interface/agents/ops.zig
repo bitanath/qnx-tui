@@ -354,6 +354,65 @@ fn dequantizeTensor(ctx: *c.Context, offset: usize, n_elements: usize, ggml_type
     return dst;
 }
 
+//NOTE Dequantize a whole named tensor (used by the grafted LFM GRU decision head).
+fn loadNamedTensor(ctx: *c.Context, tensors: *std.StringHashMap(c.GGUFTensor), base_offset: usize, name: []const u8, allocator: std.mem.Allocator) ?[]const f32 {
+    const t = tensors.get(name) orelse return null;
+    return dequantizeTensor(ctx, base_offset + t.offset, t.n_elements, t.quant_type, allocator) catch null;
+}
+
+fn loadGruHead(ctx: *c.Context, tensors: *std.StringHashMap(c.GGUFTensor), base_offset: usize, allocator: std.mem.Allocator) ?*c.GruHead {
+    if (tensors.get("gru.readout.weight") == null) return null;
+    const h = allocator.create(c.GruHead) catch return null;
+    h.* = .{};
+
+    const proj = tensors.get("gru.proj.weight");
+    const readout = tensors.get("gru.readout.weight");
+
+    h.proj_w = loadNamedTensor(ctx, tensors, base_offset, "gru.proj.weight", allocator) orelse &.{};
+    h.proj_b = loadNamedTensor(ctx, tensors, base_offset, "gru.proj.bias", allocator) orelse &.{};
+    h.ln_w = loadNamedTensor(ctx, tensors, base_offset, "gru.proj_ln.weight", allocator) orelse &.{};
+    h.ln_b = loadNamedTensor(ctx, tensors, base_offset, "gru.proj_ln.bias", allocator) orelse &.{};
+    h.out_ln_w = loadNamedTensor(ctx, tensors, base_offset, "gru.out_ln.weight", allocator) orelse &.{};
+    h.out_ln_b = loadNamedTensor(ctx, tensors, base_offset, "gru.out_ln.bias", allocator) orelse &.{};
+
+    const names_ih = [_][]const u8{ "gru.rnn.weight_ih_l0", "gru.rnn.weight_ih_l0_reverse", "gru.rnn.weight_ih_l1", "gru.rnn.weight_ih_l1_reverse" };
+    const names_hh = [_][]const u8{ "gru.rnn.weight_hh_l0", "gru.rnn.weight_hh_l0_reverse", "gru.rnn.weight_hh_l1", "gru.rnn.weight_hh_l1_reverse" };
+    const names_bih = [_][]const u8{ "gru.rnn.bias_ih_l0", "gru.rnn.bias_ih_l0_reverse", "gru.rnn.bias_ih_l1", "gru.rnn.bias_ih_l1_reverse" };
+    const names_bhh = [_][]const u8{ "gru.rnn.bias_hh_l0", "gru.rnn.bias_hh_l0_reverse", "gru.rnn.bias_hh_l1", "gru.rnn.bias_hh_l1_reverse" };
+    for (0..4) |i| {
+        h.w_ih[i] = loadNamedTensor(ctx, tensors, base_offset, names_ih[i], allocator);
+        h.w_hh[i] = loadNamedTensor(ctx, tensors, base_offset, names_hh[i], allocator);
+        h.b_ih[i] = loadNamedTensor(ctx, tensors, base_offset, names_bih[i], allocator);
+        h.b_hh[i] = loadNamedTensor(ctx, tensors, base_offset, names_bhh[i], allocator);
+    }
+    h.readout = loadNamedTensor(ctx, tensors, base_offset, "gru.readout.weight", allocator) orelse &.{};
+
+    //NOTE Shape metadata comes from the grafted tensor dims (ggml stores dims reversed).
+    if (proj) |p| {
+        if (p.dims.len >= 2) {
+            h.d_in = p.dims[0];
+            h.d_model = p.dims[1];
+        }
+    }
+    if (readout) |r| {
+        if (r.dims.len >= 2) {
+            h.d_model = r.dims[0];
+            h.readout_rows = r.dims[1];
+        }
+    }
+    if (tensors.get("gru.rnn.weight_hh_l0")) |wh| {
+        if (wh.dims.len >= 1) h.hidden = wh.dims[0];
+    }
+    h.layers = if (h.w_ih[2] != null or h.w_ih[3] != null) 2 else 1;
+    h.bidirectional = h.w_ih[1] != null or h.w_ih[3] != null;
+
+    if (h.proj_w.len == 0 or h.readout.len == 0 or h.hidden == 0) {
+        return null;
+    }
+    ctx.gru = h;
+    return h;
+}
+
 fn loadFloatHelper(ctx: *c.Context, prefix: []const u8, suffix: []const u8, tensors: *std.StringHashMap(c.GGUFTensor), base_offset: usize, allocator: std.mem.Allocator) ?[]const f32 {
     const name = std.mem.concat(allocator, u8, &.{ prefix, suffix }) catch return null;
     defer allocator.free(name);
@@ -516,6 +575,8 @@ fn loadWeights(ctx: *c.Context, gguf: *c.GGUFMetadata, allocator: std.mem.Alloca
         decision_readout = dequantizeTensor(ctx, base_offset + t.offset, t.n_elements, t.quant_type, allocator) catch null;
         if (decision_readout != null and t.dims.len >= 2) decision_readout_rows = t.dims[1];
     }
+    //NOTE Grafted LFM GRU decision head (optional): the model keeps generating and also scores option slots.
+    _ = loadGruHead(ctx, tensors, base_offset, allocator);
 
     var rms_final_weight: ?[]const f32 = null;
     const out_norm_tensor = tensors.get("output_norm.weight") orelse tensors.get("token_embd_norm.weight");
@@ -1007,7 +1068,7 @@ pub fn loadModel(ctx: *c.Context, model_data: []const u8, find_special_token: Fi
     if (config.head_dim == 0) config.head_dim = config.dim / config.n_heads;
     if (config.n_rot == 0) config.n_rot = config.head_dim;
 
-    config.is_decision = gguf.is_decision or gguf.tensors.get("cls.output.weight") != null;
+    config.is_decision = gguf.is_decision or gguf.tensors.get("cls.output.weight") != null or gguf.tensors.get("gru.readout.weight") != null;
     config.model_name = gguf.string_meta.get("general.name") orelse "";
 
     const tokenizer = try allocator.create(c.Tokenizer);

@@ -1,0 +1,8 @@
+{"sequence":1,"time":"08:00:01","log":"starting that service","event":"service-start","service":{"name":"screen","state":"ready"},"metrics":{"duration_ms":128,"attempts":1}}
+{"sequence":2,"time":"08:00:03","log":"onlining that device","event":"device-online","device":{"name":"camera","unit":0},"metrics":{"duration_ms":342,"attempts":1}}
+{"sequence":3,"time":"08:00:05","log":"linking that network","event":"network-link","interface":{"name":"en0","state":"up"},"metrics":{"rx_kb":48,"tx_kb":12}}
+{"sequence":4,"time":"08:00:08","log":"logging that stream","event":"log-stream","service":{"name":"slog2","state":"connected"},"metrics":{"records":36,"dropped":0}}
+{"sequence":5,"time":"08:00:11","log":"checking that store","event":"storage-check","device":{"name":"/dev/hd0","state":"mounted"},"metrics":{"free_mb":2048,"used_percent":37}}
+{"sequence":6,"time":"08:00:14","log":"ready for that terminal","event":"terminal-ready","service":{"name":"st","state":"ready"},"metrics":{"columns":100,"rows":30}}
+{"sequence":7,"time":"08:00:18","log":"requesting that translation","event":"translation-request","page":{"name":"system-status","language":"en"},"metrics":{"generated_tokens":512,"requested_tokens":1024}}
+{"sequence":8,"time":"08:00:21","log":"completing that service","event":"translation-complete","page":{"name":"system-status","language":"fr"},"metrics":{"generated_tokens":748,"elapsed_ms":6190}}

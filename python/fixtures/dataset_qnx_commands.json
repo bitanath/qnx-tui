@@ -11665,8 +11665,12 @@
           "meaning": "Parse buffers that were registered with the series of `SLOG2_HINT_SKIP_BUFFER_*` flags for slog2_register()."
         },
         {
-          "flag": "-W, -w",
-          "meaning": "Wait mode; listen for new prints. Press Ctrl C to stop. The `-w` option prints all currently active, available older logs and starts livestreaming; `-W` ignores all older logs and starts livestreaming active logs from the current moment."
+          "flag": "-w",
+          "meaning": "Livestream logs by displaying existing buffered messages and continuing with new prints."
+        },
+        {
+          "flag": "-W",
+          "meaning": "Start now; ignore existing buffered messages and only accept future records."
         }
       ]
     },

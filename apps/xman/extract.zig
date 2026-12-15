@@ -23,6 +23,51 @@ pub fn kindName(k: Kind) []const u8 {
     };
 } //FIXME this is all we support for now and will ever support forever perhaps
 
+//TODO Format JSON/JSONL for display only
+pub fn isJsonPath(path: []const u8) bool {
+    const dot = std.mem.lastIndexOfScalar(u8, path, '.') orelse return false;
+    const ext = path[dot + 1 ..];
+    return std.ascii.eqlIgnoreCase(ext, "json") or
+        std.ascii.eqlIgnoreCase(ext, "jsonc") or
+        std.ascii.eqlIgnoreCase(ext, "jsonl");
+}
+
+pub fn formatJsonPath(arena: std.mem.Allocator, path: []const u8, source: []const u8) ![]const u8 {
+    const dot = std.mem.lastIndexOfScalar(u8, path, '.') orelse return source;
+    const ext = path[dot + 1 ..];
+    if (std.ascii.eqlIgnoreCase(ext, "jsonl")) return formatJsonLines(arena, source);
+    if (!std.ascii.eqlIgnoreCase(ext, "json") and !std.ascii.eqlIgnoreCase(ext, "jsonc")) return source;
+    const pretty = (try prettyJsonRecord(arena, source)) orelse return source;
+    return std.fmt.allocPrint(arena, "{s}\n", .{pretty});
+}
+
+fn prettyJsonRecord(arena: std.mem.Allocator, source: []const u8) !?[]const u8 {
+    const trimmed = std.mem.trim(u8, source, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    const parsed = std.json.parseFromSlice(std.json.Value, arena, trimmed, .{}) catch return null;
+    defer parsed.deinit();
+    return try std.json.Stringify.valueAlloc(arena, parsed.value, .{ .whitespace = .indent_2 });
+}
+
+fn formatJsonLines(arena: std.mem.Allocator, source: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    var wrote_record = false;
+    while (lines.next()) |line| {
+        if (std.mem.trim(u8, line, " \t\r").len == 0) continue;
+        if (wrote_record) try out.appendSlice(arena, "\n\n");
+        if (try prettyJsonRecord(arena, line)) |pretty| {
+            try out.appendSlice(arena, pretty);
+        } else {
+            try out.appendSlice(arena, line);
+        }
+        wrote_record = true;
+    }
+    if (!wrote_record) return source;
+    if (std.mem.endsWith(u8, source, "\n")) try out.append(arena, '\n');
+    return out.toOwnedSlice(arena);
+}
+
 const inflate_cap: usize = 64 << 20;
 const text_cap: usize = 16 << 20;
 
@@ -193,6 +238,39 @@ fn zippedText(arena: std.mem.Allocator, b: []const u8, names: []const []const u8
         try xmlToText(arena, raw, &out);
     }
     return finish(arena, out.items);
+}
+
+test "JSON files are pretty-printed without changing their source" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const source = "{\"name\":\"xman\",\"enabled\":true,\"items\":[1,2]}";
+    const formatted = try formatJsonPath(a, "random.json", source);
+    try std.testing.expectEqualStrings(
+        "{\n  \"name\": \"xman\",\n  \"enabled\": true,\n  \"items\": [\n    1,\n    2\n  ]\n}\n",
+        formatted,
+    );
+}
+
+test "JSONL records are formatted independently and invalid records survive" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const a = state.allocator();
+    const formatted = try formatJsonPath(a, "events.jsonl", "{\"a\":1}\nnot-json\n{\"b\":true}\n");
+    try std.testing.expectEqualStrings(
+        "{\n  \"a\": 1\n}\n\nnot-json\n\n{\n  \"b\": true\n}\n",
+        formatted,
+    );
+    try std.testing.expect(isJsonPath("/data/random.JSONL"));
+    try std.testing.expect(!isJsonPath("/data/random.txt"));
+}
+
+test "malformed JSON falls back to its original bytes" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const source = "{not valid json";
+    const formatted = try formatJsonPath(state.allocator(), "bad.json", source);
+    try std.testing.expectEqualStrings(source, formatted);
 }
 
 //TODO: - Extract entries matching prefix+suffix; `by_number` sorts slide1<table..slide10.

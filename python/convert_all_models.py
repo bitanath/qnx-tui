@@ -2,6 +2,7 @@
 
     python convert_all_models.py falcon <Falcon-Perception-0.6B.safetensors> <out.gguf> [--q5k|--q8|--all-f32] [--validate <gguf>]
     python convert_all_models.py glide  <llama.cpp-converted.gguf> <out.gguf> [--readout readout.safetensors]
+    python convert_all_models.py gru    <lfm.gguf> [out.gguf] --tensors head.safetensors
     python convert_all_models.py lfm    <hf-dir|repo> <out.gguf> [--quant Q5_K_M] [--llama-cpp DIR]
 """
 
@@ -404,9 +405,10 @@ def glide(argv):
     readout = None
     if "--readout" in argv:
         readout = Path(argv[argv.index("--readout") + 1])
-    if readout is None:
-        raise SystemExit("need --readout <readout.safetensors> (GLiDE's decision head)")
-    if not src.exists() or not readout.exists():
+    head_bin = Path(argv[argv.index("--head-bin") + 1]) if "--head-bin" in argv else None
+    if readout is None and head_bin is None:
+        raise SystemExit("need --readout <readout.safetensors> or --head-bin <255x2048-f32.bin>")
+    if not src.exists() or not (head_bin or readout).exists():
         raise SystemExit(f"missing {src} or {readout}")
 
     buf = src.read_bytes()
@@ -418,7 +420,15 @@ def glide(argv):
     data_start = (tensor_info_end + align - 1) // align * align
     original_data = buf[data_start:]
 
-    w = read_safetensors(readout)["weight"]
+    if head_bin is not None:
+        hidden = kv.get("qwen35.embedding_length", kv.get("lfm3.embedding_length"))
+        if not hidden or head_bin.stat().st_size != MAX_OPTIONS * hidden * 4:
+            raise SystemExit("head binary must contain exactly 255 x hidden F32 weights")
+        w = np.fromfile(head_bin, dtype="<f4").reshape(MAX_OPTIONS, hidden)
+        if not np.isfinite(w).all():
+            raise SystemExit("head weights must be finite")
+    else:
+        w = read_safetensors(readout)["weight"]
     rows, hidden = w.shape
     if rows != MAX_OPTIONS:
         raise SystemExit(f"readout has {rows} rows, expected {MAX_OPTIONS}")
@@ -442,7 +452,73 @@ def glide(argv):
         raise SystemExit("internal alignment error")
     blob += readout_bytes
     out.write_bytes(bytes(blob))
-    print(f"wrote {out} (+ cls.output.weight [{hidden},{MAX_OPTIONS}] F32 from {readout.name})")
+    print(f"wrote {out} (+ cls.output.weight [{hidden},{MAX_OPTIONS}] F32 from {(head_bin or readout).name})")
+
+
+# --------------------------------------------------------------------------- gru graft
+def gru(argv):
+    """Graft the LFM GRU decision-head tensors (safetensors) into an LFM GGUF.
+
+    The model stays a normal autoregressive LLM; the extra "gru.*" tensors let the
+    runtime answer decision (choice) requests with a small GRU head over hidden states.
+    """
+    positional = [a for a in argv if not a.startswith("--")]
+    if not positional:
+        raise SystemExit("usage: convert_all_models.py gru <in.gguf> [out.gguf] --tensors head.safetensors")
+    src = Path(positional[0])
+    out = Path(positional[1]) if len(positional) > 1 else src.with_name(src.stem + "-gru.gguf")
+    if "--tensors" not in argv:
+        raise SystemExit("need --tensors <head.safetensors> (the trained GRU head: proj/rnn/readout tensors)")
+    tensors = Path(argv[argv.index("--tensors") + 1])
+    if not src.exists() or not tensors.exists():
+        raise SystemExit(f"missing {src} or {tensors}")
+
+    sd = read_safetensors(tensors)
+    if not sd:
+        raise SystemExit(f"no tensors in {tensors}")
+
+    buf = src.read_bytes()
+    ver, n_kv, kv, infos, tensor_info_end = parse_gguf(buf)
+    if any(n.startswith("gru.") for n, _, _, _ in infos):
+        raise SystemExit("already has gru.* tensors; nothing to do")
+    _, tensor_info_start, _, _ = _info_start(buf)
+    align = int(kv.get("general.alignment", 32))
+    data_start = (tensor_info_end + align - 1) // align * align
+    original_data = buf[data_start:]
+
+    data_off = (len(original_data) + align - 1) // align * align
+    entries = []
+    running = data_off
+    for name in sorted(sd.keys()):
+        arr = np.ascontiguousarray(sd[name], dtype="<f4")
+        raw = arr.tobytes()
+        running += (-running) % align
+        entries.append((name, arr, raw, running))
+        running += len(raw)
+
+    blob = bytearray()
+    blob += struct.pack("<I", GGUF_MAGIC) + struct.pack("<I", ver)
+    blob += struct.pack("<Q", len(infos) + len(entries)) + struct.pack("<Q", n_kv)
+    blob += buf[24:tensor_info_start]
+    blob += buf[tensor_info_start:tensor_info_end]
+    for name, arr, _raw, off in entries:
+        nb = name.encode("utf-8")
+        blob += struct.pack("<Q", len(nb)) + nb
+        blob += struct.pack("<I", arr.ndim)
+        for d in reversed(arr.shape):  # ggml dims are reversed relative to numpy
+            blob += struct.pack("<Q", int(d))
+        blob += struct.pack("<I", F32) + struct.pack("<Q", off)
+    blob += b"\0" * ((-len(blob)) % align)
+    new_data_start = len(blob)
+    blob += original_data
+    blob += b"\0" * ((-len(original_data)) % align)
+    if len(blob) - new_data_start != data_off:
+        raise SystemExit("internal alignment error")
+    for _name, _arr, raw, off in entries:
+        blob += b"\0" * (off - (len(blob) - new_data_start))
+        blob += raw
+    out.write_bytes(bytes(blob))
+    print(f"wrote {out} (+ {len(entries)} gru.* tensors from {tensors.name})")
 
 
 def _info_start(buf):
@@ -500,6 +576,8 @@ def main():
         falcon(rest)
     elif cmd == "glide":
         glide(rest)
+    elif cmd == "gru":
+        gru(rest)
     elif cmd == "lfm":
         lfm(rest)
     else:

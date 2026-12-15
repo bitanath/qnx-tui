@@ -1,0 +1,8 @@
+# Keep generated captures/checkpoints and local cohort files out of this source directory.
+__pycache__/
+*.bin
+*.pt
+*.safetensors
+*.gguf
+examples.jsonl
+train.log

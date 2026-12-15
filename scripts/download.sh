@@ -3,7 +3,7 @@ set -euo pipefail
 
 source "$(cd "$(dirname "$0")/.." && pwd)/tests/lib.sh"
 
-usage() { printf 'usage: %s [LFM|GLiDE2B|FALCON]\n' "$0" >&2; exit 2; }
+usage() { printf 'usage: %s [LFM|GLiDE2B|QWEN|FALCON]\n' "$0" >&2; exit 2; }
 
 WANT="${1:-}"
 [ $# -le 1 ] || usage
@@ -11,8 +11,9 @@ if [ -n "$WANT" ]; then
   case "$(printf '%s' "$WANT" | tr '[:lower:]' '[:upper:]')" in
     LFM) WANT="LFM" ;;
     GLIDE2B) WANT="GLiDE2B" ;;
+    QWEN) WANT="QWEN" ;;
     FALCON) WANT="FALCON" ;;
-    *) printf 'error: takes LFM, GLiDE2B or FALCON (got %s)\n' "$WANT" >&2; usage ;;
+    *) printf 'error: takes LFM, GLiDE2B, QWEN or FALCON (got %s)\n' "$WANT" >&2; usage ;;
   esac
 fi
 

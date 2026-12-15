@@ -87,6 +87,11 @@ pub const Ui = struct {
         return h;
     }
 
+    /// Detach and release a node (and, with it, its shaded/absolute overlays stop rendering).
+    pub fn destroy(self: *Ui, h: Node) void {
+        self.ctx.destroy(h) catch {};
+    }
+
     pub fn box(self: *Ui, parent: ?Node, index: u32) !Node {
         return self.node(.box, parent, index);
     }

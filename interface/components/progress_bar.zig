@@ -17,6 +17,12 @@ pub const Options = struct {
     muted_fg: dsl.Color,
 };
 
+pub const LiveNodes = struct {
+    row: dsl.Node,
+    bar: dsl.Node,
+    spinner: ?dsl.Node,
+};
+
 const SPIN = [_][]const u8{ "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 
 fn ratio(o: Options) f64 {
@@ -42,6 +48,11 @@ fn bar(arena: std.mem.Allocator, o: Options, r: f64) ![]u8 {
 }
 
 pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, o: Options) !dsl.Node {
+    return (try buildLive(g, parent, index, arena, o)).row;
+}
+
+//TODO Build a progress bar whose frame can be advanced on subsequent UI frames
+pub fn buildLive(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, o: Options) !LiveNodes {
     const row = try g.node(.box, parent, index);
     try g.setFlexDirection(row, .row);
     try g.setGap(row, .all, 1);
@@ -60,18 +71,20 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         c += 1;
         try g.setFgText(lb, "[", o.muted_fg);
     }
-    const b = try g.node(.text, row, c);
+    const bar_node = try g.node(.text, row, c);
     c += 1;
-    try g.setFgText(b, try bar(arena, o, r), o.fill);
+    try g.setFgText(bar_node, try bar(arena, o, r), o.fill);
     if (o.show_brackets) {
         const rb = try g.node(.text, row, c);
         c += 1;
         try g.setFgText(rb, "]", o.muted_fg);
     }
 
+    var spinner: ?dsl.Node = null;
     if (o.indeterminate) {
         const sp = try g.node(.text, row, c);
         try g.setFgText(sp, SPIN[o.frame % SPIN.len], o.fill);
+        spinner = sp;
     } else if (o.show_percent) {
         const pct = try g.node(.text, row, c);
         c += 1;
@@ -81,5 +94,10 @@ pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator,
         const v = try g.node(.text, row, c);
         try g.setFgText(v, try std.fmt.allocPrint(arena, "{d}/{d}", .{ @as(i64, @intFromFloat(o.value)), @as(i64, @intFromFloat(o.max)) }), o.muted_fg);
     }
-    return row;
+    return .{ .row = row, .bar = bar_node, .spinner = spinner };
+}
+
+pub fn updateLive(g: *dsl.Ui, arena: std.mem.Allocator, nodes: LiveNodes, o: Options) !void {
+    try g.setFgText(nodes.bar, try bar(arena, o, ratio(o)), o.fill);
+    if (nodes.spinner) |spinner| try g.setFgText(spinner, SPIN[o.frame % SPIN.len], o.fill);
 }

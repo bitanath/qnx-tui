@@ -233,6 +233,30 @@ pub const Weights = struct {
     decision_readout_rows: usize = 0,
 };
 
+//NOTE LFM GRU decision head (grafted "gru.*" tensors). The same GGUF stays a normal
+// autoregressive LLM and additionally answers model_decision() by running a small
+// recurrent head over its per-token hidden states. See interface/agents/decisions.zig.
+//Tensor index for the per-layer weights is layer*2 + dir, dir 0 = forward, 1 = reverse.
+pub const GruHead = struct {
+    d_in: usize = 0,
+    d_model: usize = 0,
+    hidden: usize = 0,
+    layers: usize = 0,
+    bidirectional: bool = true,
+    proj_w: []const f32 = &.{}, // [d_model * d_in]
+    proj_b: []const f32 = &.{}, // [d_model]
+    ln_w: []const f32 = &.{}, // [d_model]
+    ln_b: []const f32 = &.{}, // [d_model]
+    out_ln_w: []const f32 = &.{}, // [d_model] LayerNorm applied to the GRU output before pooling
+    out_ln_b: []const f32 = &.{}, // [d_model]
+    w_ih: [4]?[]const f32 = .{ null, null, null, null }, // [3*hidden, in]
+    w_hh: [4]?[]const f32 = .{ null, null, null, null }, // [3*hidden, hidden]
+    b_ih: [4]?[]const f32 = .{ null, null, null, null }, // [3*hidden]
+    b_hh: [4]?[]const f32 = .{ null, null, null, null }, // [3*hidden]
+    readout: []const f32 = &.{}, // [rows * d_model]
+    readout_rows: usize = 0,
+};
+
 pub const RunState = struct {
     x: ?[]f32 = null,
     xb: ?[]f32 = null,
@@ -358,6 +382,7 @@ pub const ChatMessageC = extern struct {
 };
 
 pub const FnRender = *const fn (token: []const u8) void;
+pub const FnTokenCount = *const fn (generated: usize) void;
 pub const FnProgress = *const fn (msg: []const u8) void;
 
 pub const LlamaInput = struct {
@@ -365,6 +390,7 @@ pub const LlamaInput = struct {
     model: ?[]const u8 = null,
     chat_history: ?[]const ChatMessage = null,
     cb_render: ?FnRender = null,
+    cb_token_count: ?FnTokenCount = null,
     on_progress: ?FnProgress = null,
     max_tokens: i32 = 0,
     context_size: usize = 0,
@@ -381,6 +407,7 @@ pub const Context = struct {
     weights: ?*Weights = null,
     state: ?*RunState = null,
     tokenizer: ?*Tokenizer = null,
+    gru: ?*GruHead = null, //NOTE grafted LFM GRU decision head (see GruHead)
     draft: ?*Context = null, //HACK spec: optional draft model context for speculative decoding
     is_draft: bool = false, //HACK spec: true for a draft context (skips readahead bookkeeping)
 
@@ -462,6 +489,8 @@ pub const CaptureSite = enum(u8) {
     ffn_h = 8,
     ffn_out = 9,
     res_ffn = 10,
+    final_norm = 11,
+    decision_logits = 12,
 };
 
 pub const CaptureFn = *const fn (

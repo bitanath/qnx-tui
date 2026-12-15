@@ -17,6 +17,7 @@ pub const Nodes = struct { overlay: dsl.Node, panel: dsl.Node };
 
 pub fn build(g: *dsl.Ui, parent: dsl.Node, index: u32, arena: std.mem.Allocator, o: Options) !Nodes {
     const overlay = try g.node(.box, parent, index);
+    errdefer g.destroy(overlay);
     try g.setPositionAbsolute(overlay);
     try g.setZIndex(overlay, 100);
     try g.setWidth(overlay, dsl.Dim.cells(@floatFromInt(o.cols)));

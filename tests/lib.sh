@@ -27,6 +27,7 @@ ensure_host() {
 MODELS=(
   "LFM|LFM3-1.7B-Q5_K_M.gguf|1258663200|https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q5_K_M.gguf"
   "GLiDE2B|GLiDE-2B-Q5_K_M.gguf|1413202080|https://huggingface.co/justacoderwhocodes/GLiDE-2B-GGUF/resolve/main/GLiDE-2B-Q5_K_M.gguf"
+  "QWEN|Qwen-3.5-2B-GRAFT.gguf|1437327680|https://huggingface.co/justacoderwhocodes/Qwen-3.5-2B-GRAFT/resolve/main/Qwen-3.5-2B-GRAFT.gguf"
   "FALCON|Falcon-Perception-0.6B-F16.gguf|1256230976|https://huggingface.co/justacoderwhocodes/Falcon-Perception-0.6B-GGUF/resolve/main/Falcon-Perception-0.6B-F16.gguf"
 ) #MARK: My patched decision/visual intelligence models
 

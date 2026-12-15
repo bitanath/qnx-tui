@@ -384,7 +384,7 @@ fn conceptMatch(query_token: []const u8, doc_token: []const u8) bool {
 fn isOperation(w: []const u8) bool {
     const OPS = [_][]const u8{
         "copy", "create", "extract", "remove", "delete",  "search", "find",
-        "sort", "mount",  "unmount", "link",   "convert", "run",
+        "sort", "mount",  "unmount", "link",   "convert", "run", "stream", "livestream",
     };
     for (OPS) |op| if (tokenMatch(w, op)) return true;
     return false;
@@ -1202,6 +1202,25 @@ test "option ranking covers the eval intents" {
     try std.testing.expect(optionRankIsClear(timestamp_ranked[0], timestamp_ranked[1]));
 }
 
+test "slog2info livestream with highlights selects wait and color options" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var db = try testDb(arena.allocator());
+    defer db.deinit();
+    const a = arena.allocator();
+    const page = pageNamed(&db, "slog2info");
+    const q = "how to livestream system logs with highlights";
+    const first = rankOptions(a, page, q);
+    try std.testing.expect(first.len > 1);
+    try std.testing.expectEqualStrings("-w", first[0].option.token);
+    try std.testing.expect(optionRankIsClear(first[0], first[1]));
+    const second = rankOptionsExcluding(a, page, q, &.{first[0].option});
+    try std.testing.expect(second.len > 1);
+    try std.testing.expectEqualStrings("-a", second[0].option.token);
+    try std.testing.expect(optionRankIsClear(second[0], second[1]));
+    try std.testing.expectEqual(@as(usize, 0), rankOptionsExcluding(a, page, q, &.{ first[0].option, second[0].option }).len);
+}
+
 test "option intent distinguishes defaults from modifiers" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1229,4 +1248,23 @@ test "option intent distinguishes defaults from modifiers" {
     try std.testing.expect(hasSpecificOptionIntent(a, pageNamed(&db, "stat"), "show file or filesystem status with follow symbolic links"));
     try std.testing.expect(hasSpecificOptionIntent(a, pageNamed(&db, "usemsg"), "set command usage message in C source"));
     try std.testing.expect(hasSpecificOptionIntent(a, pageNamed(&db, "patch"), "read patch from file instead of"));
+}
+
+test "slog2info streaming and highlight options are independently retrievable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var db = try testDb(arena.allocator());
+    defer db.deinit();
+    const a = arena.allocator();
+    const q = "how to livestream system logs with highlights";
+    var ranked = rankOptions(a, pageNamed(&db, "slog2info"), q);
+    for (ranked[0..@min(ranked.len, 6)]) |item| {
+        std.debug.print("candidate {s} score={d:.2} matched={d} coverage={d:.2}\n", .{ item.option.flag, item.score, item.matched, item.coverage });
+    }
+    var chosen: std.ArrayList(CanonOption) = .empty;
+    while (ranked.len != 0 and chosen.items.len < 4) {
+        chosen.append(a, ranked[0].option) catch return error.OutOfMemory;
+        ranked = rankOptionsExcluding(a, pageNamed(&db, "slog2info"), q, chosen.items);
+    }
+    for (chosen.items) |item| std.debug.print("chosen {s}\n", .{item.token});
 }
