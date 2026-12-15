@@ -78,7 +78,7 @@ var gru_feat_rows: usize = 0;
 var gru_feat_layer: i32 = -1;
 
 fn gruCapture(site: u32, layer: i32, token_index: usize, dim: usize, data: [*]const f32) callconv(.c) void {
-    if (site != @intFromEnum(c.CaptureSite.res_ffn)) return;
+    if (site != @backingInt(c.CaptureSite.res_ffn)) return;
     if (layer != gru_feat_layer) return;
     const out = gru_feat_out orelse return;
     if (token_index >= gru_feat_rows or dim > gru_feat_dim) return;
@@ -215,7 +215,7 @@ pub fn scoreGru(ctx: *c.Context, head: *const c.GruHead, prompt: []const u8, n_o
     gru_feat_dim = dim;
     gru_feat_rows = ids.len;
     gru_feat_layer = @intCast(s.n_layers - 1);
-    c.setCapture(gruCapture, @as(u64, 1) << @intCast(@intFromEnum(c.CaptureSite.res_ffn)));
+    c.setCapture(gruCapture, @as(u64, 1) << @intCast(@backingInt(c.CaptureSite.res_ffn)));
     c.setCaptureStop(gru_feat_layer);
     defer {
         c.setCapture(null, 0);
@@ -556,8 +556,7 @@ pub fn runQuestion(ctx: *c.Context, state: []const u8, q: *const Question, tempe
     const n = @min(q.pairs.len, out.len);
     if (n == 0) return 0;
 
-    //NOTE Grafted LFM GRU decision head takes precedence: the same model then both
-    // generates text (translation) and arbitrates option slots.
+    //NOTE Grafted LFM GRU decision head takes precedence: the same model then both generates text (translation) and arbitrates option slots.
     if (ctx.gru) |head| {
         const prompt = try gruPrompt(alloc, state, q, n);
         defer alloc.free(prompt);
