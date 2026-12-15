@@ -1,5 +1,5 @@
-qnx-tui
-=======
+👨‍💻 qnx-tui
+===========
 
 An interactive applications framework layer for **QNX 8.0** that bakes in real GGUF based VLM/LLM intelligence for custom image or text processing. This unlocks **several opportunities** for **Agentic QNX applications** that would otherwise need to heuristically analyse data. Our inference framework is QNX specific and CPU only but also CPU agnostic, so while we test on an qemu-aarch64 using QEMU, the code is written in Zig and can cross compile cpu architectures without many changes.
 
