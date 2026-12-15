@@ -385,10 +385,14 @@ fn wrapAll(arena: std.mem.Allocator, lines: []const syntax.Line, content_w: usiz
     return out.toOwnedSlice(arena);
 }
 
-fn pagerPageText(a: std.mem.Allocator, lines: []const syntax.Line, disp: []const Disp, page_index: usize, body_h: usize, markdown: bool) ![]const u8 {
+/// Reconstruct the source text for the display rows `[top, top + rows)`. The
+/// translation request is always bounded to what is on screen, so a page-sized
+/// source (a document page, or a command/man page) never sends a whole file and
+/// always finishes fast.
+fn pagerPageText(a: std.mem.Allocator, lines: []const syntax.Line, disp: []const Disp, top: usize, rows: usize, markdown: bool) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    const start = @min(page_index * body_h, disp.len);
-    const end = @min(start + body_h, disp.len);
+    const start = @min(top, disp.len);
+    const end = @min(start + rows, disp.len);
     var previous: ?usize = null;
     var in_fenced_code = false;
     for (disp[start..end]) |row| {
@@ -551,18 +555,17 @@ const PagerCtx = struct {
     }
 
     fn pageText(self: *PagerCtx, a: std.mem.Allocator, id: PageId) ![]const u8 {
-        var out: std.ArrayList(u8) = .empty;
+        // Translate exactly the rows currently visible on this page. Command and
+        // plain-text pages are already screen-paged; doing the same for documents
+        // keeps a single-page extraction (docx without page breaks, odt, epub,
+        // rtf) from being sent whole.
         if (id.source_page) {
+            const range = self.source_ranges[id.index];
             const page = self.o.source_pages[id.index];
-            if (page.markdown.len != 0) return page.markdown;
-            for (page.lines) |line| {
-                for (line) |styled| try out.appendSlice(a, styled.bytes);
-                try out.append(a, '\n');
-            }
-            return out.toOwnedSlice(a);
+            return pagerPageText(a, page.lines, self.disp[range.start..range.end], self.offset, self.body_h, self.o.translation_markdown);
         }
 
-        return pagerPageText(a, self.o.lines, self.disp, id.index, self.body_h, self.o.translation_markdown);
+        return pagerPageText(a, self.o.lines, self.disp, self.offset, self.body_h, self.o.translation_markdown);
     }
 
     fn openProgress(self: *PagerCtx, s: *session.Session) !void {
@@ -986,6 +989,23 @@ test "pager translation selects exactly one displayed page" {
     const text = try pagerPageText(a, &lines, &disp, 1, 1, false);
     defer a.free(text);
     try std.testing.expectEqualStrings("page two\n", text);
+}
+
+test "source page translation extracts only its visible rows" {
+    const a = std.testing.allocator;
+    const one = [_]syntax.Run{.{ .bytes = "doc page one", .fg = ink }};
+    const two = [_]syntax.Run{.{ .bytes = "doc page two", .fg = ink }};
+    const three = [_]syntax.Run{.{ .bytes = "doc page three", .fg = ink }};
+    const lines = [_]syntax.Line{ &one, &two, &three };
+    // The whole page as wrapped rows, then the slice visible in the viewport.
+    const disp = [_]Disp{
+        .{ .runs = &one, .logical = 0 },
+        .{ .runs = &two, .logical = 1 },
+        .{ .runs = &three, .logical = 2 },
+    };
+    const text = try pagerPageText(a, &lines, disp[1..2], 0, 1, false);
+    defer a.free(text);
+    try std.testing.expectEqualStrings("doc page two\n", text);
 }
 
 test "current Markdown page retains inline and fenced code for translation masking" {

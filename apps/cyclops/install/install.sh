@@ -16,6 +16,7 @@ SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel
 SCP="scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i $KEY -P 2222"
 
 BIN="$ROOT/interface/build/bin/cyclops_aarch64le"
+NOSLOG="$ROOT/interface/build/bin/libnoslog_aarch64le.so"
 VCAM="${VCAM_MOV:-$ROOT/python/vcam_bike.mov}"
 HERE="$ROOT/apps/cyclops/install"
 SDP="${QNX_DESKTOP:-$QNX_ROOT/sdp-desktop}/target/qnx/aarch64le"
@@ -49,6 +50,9 @@ $SSH 'chmod +x /data/qnxgui/bin/cyclops 2>/dev/null; true'
 $SSH "chown 521:521 '$CAMROLL' 2>/dev/null; chmod 2775 '$CAMROLL' 2>/dev/null; true"
 put_if_changed "$VCAM" "$FEED"
 $SSH "chown 521:521 '$FEED' 2>/dev/null; true"
+# libnoslog: interposes the sensor's slog2 writes (see apps/cyclops/install/noslog.c)
+# so its per-frame INFO/DEBUG spam no longer buries the cyclops NOTICE alerts.
+put_if_changed "$NOSLOG" /data/qnxgui/libnoslog.so
 
 # HACK big hack to make this shiiii run
 # Guest image doesn't include sensors, so fetch the sf/mm APKs (public repo), extract the runtime libs, and deploy them with the sensor/resarb binaries from the desktop SDP
@@ -112,6 +116,7 @@ $SCP "$HERE/sensor_qemu_cyclops.conf" root@127.0.0.1:/data/qnxgui/sensor_cyclops
 $SSH '
   export LD_LIBRARY_PATH=/data/qnxgui:/data/qnxgui/usr/lib:/data/qnxgui/lib:/data/qnxgui/lib/dll:/proc/boot:/system/lib:/system/lib/dll
   export LD_PRELOAD=/proc/boot/libm.so.3
+  if [ -s /data/qnxgui/libnoslog.so ]; then export LD_PRELOAD=/proc/boot/libm.so.3:/data/qnxgui/libnoslog.so; fi
   export AOI_CONFIG=/data/qnxgui/etc/aoi
   pidin arg 2>/dev/null | grep -q "[r]esarb" || on -d /data/qnxgui/bin/resarb </dev/null >/data/qnxgui/resarb.log 2>&1
   slay -f sensor 2>/dev/null; sleep 1

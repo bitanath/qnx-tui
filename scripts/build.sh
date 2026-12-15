@@ -412,7 +412,7 @@ for n in "${APPS[@]}"; do
   fi
 done
 
-step 8/9 "build st (QNX simple-terminal) + patches (inside qnx-qsc)"
+step 8/9 "build st (QNX simple-terminal) + no-slog shim (inside qnx-qsc)"
 # The guest terminal that runs xman, built here so the repo owns it. A disposable
 # copy of the vendored pristine source (libraries/simple-terminal) gets the repo
 # patches, then is cross-compiled in qnx-qsc; the binary lands in
@@ -461,6 +461,15 @@ docker exec qnx-qsc bash -c "
   make st PLATFORM=aarch64le MY_STAGE='$ST_STAGE_C'
   cp -f st '$CB/bin/st_$ARCH'
   file '$CB/bin/st_$ARCH' | sed 's/^/   /'
+"
+
+# libnoslog: LD_PRELOAD shim (apps/cyclops/install/noslog.c) that drops the Sensor Framework's INFO/DEBUG slog2 spam while keeping its errors/warnings
+NOSLOG_SRC_C="$(hostpath "$ROOT/apps/cyclops/install/noslog.c")"
+docker exec qnx-qsc bash -c "
+  set -e
+  source '$SDP_C/qnxsdp-env.sh' >/dev/null 2>&1
+  qcc -Vgcc_ntoaarch64le -shared -O2 -fPIC -o '$CB/bin/libnoslog_$ARCH.so' '$NOSLOG_SRC_C' -lc
+  file '$CB/bin/libnoslog_$ARCH.so' | sed 's/^/   /'
 "
 
 step 9/9 "clean up what only the build needed"

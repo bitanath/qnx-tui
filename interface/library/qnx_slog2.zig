@@ -179,10 +179,18 @@ pub const Logger = struct {
 
     /// Register a slog2 buffer set named `name` and make it the default.
     pub fn register(self: *Logger, name: [*:0]const u8, pages: c_int) bool {
+        return self.registerVerbose(name, pages, Severity.debug2);
+    }
+
+    /// Register a slog2 buffer set that only stores records whose severity is at
+    /// most `verbosity` (0 = shutdown, 4 = notice, 7 = debug2). Pass a low value
+    /// (for example `Severity.notice`) to keep a set alert-focused instead of
+    /// storing every diagnostic.
+    pub fn registerVerbose(self: *Logger, name: [*:0]const u8, pages: c_int, verbosity: u8) bool {
         var cfg = std.mem.zeroes(BufferSetConfig);
         cfg.num_buffers = 1;
         cfg.buffer_set_name = name;
-        cfg.verbosity_level = Severity.debug2;
+        cfg.verbosity_level = verbosity;
         cfg.buffer_config[0] = .{ .buffer_name = name, .num_pages = pages };
         cfg.max_retries = 0;
         var handles: [SLOG2_MAX_BUFFERS]Buffer = .{ null, null, null, null };
@@ -196,10 +204,16 @@ pub const Logger = struct {
     /// printf-style log via a stack buffer + slog2c (avoids varargs FFI).
     /// No-op until register() succeeds, so callers can log unconditionally.
     pub fn log(self: *Logger, severity: u8, comptime fmt: []const u8, args: anytype) void {
+        self.logCode(0, severity, fmt, args);
+    }
+
+    /// Like `log`, but tags the record with an event `code` so `slog2info -e`
+    /// can select it (for example only the alert records).
+    pub fn logCode(self: *Logger, code: u16, severity: u8, comptime fmt: []const u8, args: anytype) void {
         if (!self.registered) return;
         var buf: [512]u8 = undefined;
         const msg = std.fmt.bufPrint(buf[0 .. buf.len - 1], fmt, args) catch return;
         buf[msg.len] = 0;
-        _ = slog2c(self.buffer, 0, severity, @ptrCast(&buf));
+        _ = slog2c(self.buffer, code, severity, @ptrCast(&buf));
     }
 };

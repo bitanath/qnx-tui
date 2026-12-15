@@ -181,8 +181,8 @@ The display highlights both single turn detections and continuous tracking but o
 When the action is ``alert`` and a detection for the current query returns at least one box, cyclops writes a **NOTICE (severity 4)** to the slog2 buffer set named ``cyclops``.
 
 
-TODO: XMan
-~~~~~~~~~~~
+XMan
+~~~~~~~
 ``xman`` is an **open-vocabulary man page terminal utility** for QNX specific utilities. It intelligently understands a user question and uses **deterministic AI** as a **System One model** and **is a Terminal Utility** which unlike Cyclops, XMan runs entirely in the terminal (``st`` over VNC, or ``SSH``) without a QNX Screen window with diagnostics to ``slog2``.
 
 NOTE: It works with both ``"quote escaped"`` and ``freeform`` command line parameters, with exceptions thrown for non quote escaped hash bang like characters like ``!`` etc that cannot be process as a system argv. Only the top alias is taken for a parameter for example if ``-s`` and ``-S`` do the same thing then ``-s`` is always returned.

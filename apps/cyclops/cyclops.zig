@@ -276,6 +276,10 @@ const KEYCODE_ESCAPE: i32 = KEYCODE_PC_KEYS + 0x1B;
 
 const Action = enum { highlight, alert, clear };
 
+/// slog2 event code for alerts, so `slog2info -e 1` (or `-b cyclops -e 1`) can
+/// select only the alert records from cyclops's buffer set.
+const ALERT_CODE: u16 = 1;
+
 const App = struct {
     falcon: ?llms.Model = null,
     lfm: ?llms.Model = null,
@@ -761,7 +765,7 @@ fn detectWorker() void {
         const detect_ended_ns = monotonicNowNs();
         const detect_elapsed_ns = if (detect_ended_ns > detect_started_ns) detect_ended_ns - detect_started_ns else 1_000_000;
         const detect_seconds: f32 = @as(f32, @floatFromInt(detect_elapsed_ns)) / 1e9;
-        g_app.log.log(slog.Severity.info, "cyclops: detect query=\"{s}\" boxes={d} latency={d:.2}s rate={d:.2} fps", .{
+        g_app.log.log(slog.Severity.debug1, "cyclops: detect query=\"{s}\" boxes={d} latency={d:.2}s rate={d:.2} fps", .{
             std.mem.sliceTo(&qz, 0), nd, detect_seconds, 1.0 / detect_seconds,
         });
         if (g_dump_src_every != 0 and g_dump_src_seq < 100 and (g_dump_src_seq % g_dump_src_every) == 0) {
@@ -781,11 +785,11 @@ fn detectWorker() void {
                     }
                 }
             }
-            g_app.log.log(slog.Severity.info, "cyclops: ANCHOR {d} gen={d} q={s} n={d}", .{ g_dump_src_seq, frame_gen, std.mem.sliceTo(&qz, 0), nd });
+            g_app.log.log(slog.Severity.debug1, "cyclops: ANCHOR {d} gen={d} q={s} n={d}", .{ g_dump_src_seq, frame_gen, std.mem.sliceTo(&qz, 0), nd });
             var li: usize = 0;
             while (li < nn) : (li += 1) {
                 const b = boxes[li];
-                g_app.log.log(slog.Severity.info, "cyclops: BOXES {d} {d:.4} {d:.4} {d:.4} {d:.4}", .{ g_dump_src_seq, b.x, b.y, b.w, b.h });
+                g_app.log.log(slog.Severity.debug1, "cyclops: BOXES {d} {d:.4} {d:.4} {d:.4} {d:.4}", .{ g_dump_src_seq, b.x, b.y, b.w, b.h });
             }
         }
         g_dump_src_seq += 1;
@@ -827,7 +831,7 @@ fn viewfinderCb(_: i32, buf: ?*anyopaque, arg: ?*anyopaque) callconv(.c) void {
     const bo: usize = roff + 2;
     if (!g_vf_logged) {
         g_vf_logged = true;
-        g_app.log.log(slog.Severity.info, "cyclops: vf frametype={d} stride={d} {d}x{d}", .{ b.frametype, b.stride, w, h });
+        g_app.log.log(slog.Severity.debug1, "cyclops: vf frametype={d} stride={d} {d}x{d}", .{ b.frametype, b.stride, w, h });
     }
     lockMutex(&g_frame_lock);
     var y: usize = 0;
@@ -933,7 +937,7 @@ fn applyInstruction(parsed: InstructionResult) void {
     lockMutex(&g_det_mutex);
     g_det_n = 0;
     g_det_mutex.unlock();
-    g_app.log.log(slog.Severity.info, "cyclops: instruction -> {s} \"{s}\"", .{
+    g_app.log.log(slog.Severity.debug1, "cyclops: instruction -> {s} \"{s}\"", .{
         @tagName(parsed.action), parsed.query[0..parsed.query_len],
     });
 }
@@ -974,7 +978,7 @@ fn setDefaultInstruction() void {
     g_app.refreshing = true;
     g_app.mutex.unlock();
     g_refresh_spin = 0;
-    g_app.log.log(slog.Severity.info, "cyclops: default instruction -> highlight \"cars\"", .{});
+    g_app.log.log(slog.Severity.debug1, "cyclops: default instruction -> highlight \"cars\"", .{});
 }
 
 fn parseInstruction(text: []const u8) InstructionResult {
@@ -1567,7 +1571,7 @@ fn loadModels(ok: *std.atomic.Value(bool), loaded: *std.atomic.Value(bool)) void
         loaded.store(true, .release);
         return; // ok stays false -> the app exits
     }
-    g_app.log.log(slog.Severity.info, "cyclops: nanotrack v3 tracker loaded ({d} bytes, {d} instances)", .{ nlen, tracker_count });
+    g_app.log.log(slog.Severity.debug1, "cyclops: nanotrack v3 tracker loaded ({d} bytes, {d} instances)", .{ nlen, tracker_count });
     if (std.c.getenv("CYCLOPS_INT8")) |s| {
         e.vis.setInt8(!std.mem.eql(u8, std.mem.span(s), "0"));
     }
@@ -1675,8 +1679,8 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     }
     g_t0_ns = nowNs();
 
-    _ = g_app.log.register("cyclops", 4);
-    g_app.log.log(slog.Severity.info, "cyclops: starting ({s})", .{build_model.name});
+    _ = g_app.log.registerVerbose("cyclops", 4, slog.Severity.notice);
+    g_app.log.log(slog.Severity.debug1, "cyclops: starting ({s})", .{build_model.name});
 
     //FIXME Create the Screen window FIRST so we can show a loader while the (large) models load
     var ctx: ?*anyopaque = null;
@@ -1710,7 +1714,7 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_SOURCE_SIZE, @ptrCast(&size));
     _ = screen_set_window_property_iv(win, SCREEN_PROPERTY_BUFFER_SIZE, @ptrCast(&size));
     const cbrc = screen_create_window_buffers(win, 2);
-    g_app.log.log(slog.Severity.info, "cyclops: window {d}x{d} buffers rc={d}", .{ size[0], size[1], cbrc });
+    g_app.log.log(slog.Severity.debug1, "cyclops: window {d}x{d} buffers rc={d}", .{ size[0], size[1], cbrc });
     g_app.win = win;
 
     var loading_ui: ?LoadingUi = LoadingUi.init(std.heap.c_allocator, g_win_w, g_win_h) catch |err| blk: {
@@ -1764,7 +1768,7 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     } else {
         g_app.cam = cam;
         _ = g_cam.start(cam, &viewfinderCb, null, null);
-        g_app.log.log(slog.Severity.info, "cyclops: viewfinder on unit {d} (handle {d})", .{ unit, cam });
+        g_app.log.log(slog.Severity.debug1, "cyclops: viewfinder on unit {d} (handle {d})", .{ unit, cam });
     }
 
     if (seed) |s| applyInstruction(parseInstruction(s)) else setDefaultInstruction();
@@ -1905,7 +1909,7 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
                         }
 
                         if (action == .alert and g_alert_armed) {
-                            g_app.log.log(slog.Severity.notice, "cyclops: \"{s}\" detected ({d}) — {s}", .{
+                            g_app.log.logCode(ALERT_CODE, slog.Severity.notice, "cyclops: ALERT \"{s}\" detected ({d}) — {s}", .{
                                 std.mem.sliceTo(&qz, 0), nn, alert[0..alert_len],
                             });
                             g_alert_armed = false;
@@ -1956,7 +1960,7 @@ pub export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
                 g_det_ui_accept_ns.store(accepted_ns, .release);
                 if (g_profile and result_completed_ns != 0) {
                     const accept_delay_ns = if (accepted_ns > result_completed_ns) accepted_ns - result_completed_ns else 0;
-                    g_app.log.log(slog.Severity.info, "cyclops: result accepted query=\"{s}\" ui-delay={d:.1}ms", .{
+                    g_app.log.log(slog.Severity.debug1, "cyclops: result accepted query=\"{s}\" ui-delay={d:.1}ms", .{
                         std.mem.sliceTo(&qz, 0), @as(f64, @floatFromInt(accept_delay_ns)) / 1e6,
                     });
                 }
